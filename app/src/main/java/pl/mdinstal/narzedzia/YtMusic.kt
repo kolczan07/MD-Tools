@@ -426,7 +426,7 @@ fun MusicHubScreen(onBack: () -> Unit, onOpen: (Screen) -> Unit) {
 private enum class YtTab { FOR_YOU, PLAYLISTS, SEARCH }
 
 @Composable
-fun YtMusicScreen(onBack: () -> Unit) {
+fun YtMusicScreen(onBack: () -> Unit, onOpenPlayer: () -> Unit = {}) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val cs = MaterialTheme.colorScheme
@@ -962,6 +962,7 @@ fun YtMusicScreen(onBack: () -> Unit) {
                         .clip(RoundedCornerShape(20.dp))
                         .background(cs.surface)
                         .border(1.dp, cs.outlineVariant, RoundedCornerShape(20.dp))
+                        .clickable { onOpenPlayer() }
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {

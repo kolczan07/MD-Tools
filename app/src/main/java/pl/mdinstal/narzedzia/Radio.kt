@@ -393,7 +393,7 @@ private suspend fun resolveRedirect(ctx: android.content.Context, url: String): 
     }
 
 @Composable
-fun RadioScreen(onBack: () -> Unit) {
+fun RadioScreen(onBack: () -> Unit, onOpenPlayer: () -> Unit = {}) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -654,6 +654,7 @@ fun RadioScreen(onBack: () -> Unit) {
                         .clip(RoundedCornerShape(20.dp))
                         .background(cs.surface)
                         .border(1.dp, cs.outlineVariant, RoundedCornerShape(20.dp))
+                        .clickable { onOpenPlayer() }
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -697,8 +698,8 @@ internal object LogoCache {
     private val mem = android.util.LruCache<String, Bitmap>(80)
     private val failed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
-    suspend fun load(ctx: android.content.Context, url: String): Bitmap? = withContext(Dispatchers.IO) {
-        mem.get(url)?.let { return@withContext it }
+    suspend fun load(ctx: android.content.Context, url: String, target: Int = 160): Bitmap? = withContext(Dispatchers.IO) {
+        mem.get("$url#$target")?.let { return@withContext it }
         if (url in failed) return@withContext null
         try {
             val dir = File(ctx.cacheDir, "radio_logos").apply { mkdirs() }
@@ -711,7 +712,7 @@ internal object LogoCache {
                 try {
                     if (c.responseCode !in 200..299) throw IOException("HTTP ${c.responseCode}")
                     val b = c.inputStream.use { it.readBytes() }
-                    if (b.size > 400_000) throw IOException("za duży")
+                    if (b.size > 1_500_000) throw IOException("za duży")
                     f.writeBytes(b)
                     b
                 } finally {

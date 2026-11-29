@@ -38,6 +38,7 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : FragmentActivity() {
     private var themeMode by mutableStateOf("system")
+    private var skin by mutableStateOf("classic")
     private var openMail by mutableStateOf(false)
     private var openTarget by mutableStateOf<String?>(null)
 
@@ -61,6 +62,7 @@ class MainActivity : FragmentActivity() {
         }
         enableEdgeToEdge()
         themeMode = Prefs.theme(this)
+        skin = Prefs.playerSkin(this)
         if (intent?.getBooleanExtra(EXTRA_OPEN_MAIL, false) == true) openMail = true
         intent?.getStringExtra(EXTRA_OPEN_SCREEN)?.let { openTarget = it }
         if (Prefs.mailNotify(this)) MailNotify.schedule(this)
@@ -80,6 +82,9 @@ class MainActivity : FragmentActivity() {
                 App(openMail = openMail, onMailOpened = { openMail = false }, openTarget = openTarget, onTargetOpened = { openTarget = null }, themeMode = themeMode, onTheme = { m ->
                     themeMode = m
                     Prefs.setTheme(this@MainActivity, m)
+                }, skin = skin, onSkin = { s ->
+                    skin = s
+                    Prefs.setPlayerSkin(this@MainActivity, s)
                 })
             }
         }
@@ -87,7 +92,7 @@ class MainActivity : FragmentActivity() {
 }
 
 @Composable
-fun App(openMail: Boolean, onMailOpened: () -> Unit, openTarget: String?, onTargetOpened: () -> Unit, themeMode: String, onTheme: (String) -> Unit) {
+fun App(openMail: Boolean, onMailOpened: () -> Unit, openTarget: String?, onTargetOpened: () -> Unit, themeMode: String, onTheme: (String) -> Unit, skin: String, onSkin: (String) -> Unit) {
     val stack = remember { mutableStateListOf(Screen.Home) }
     var splash by remember { mutableStateOf(true) }
     val ctx = LocalContext.current
@@ -187,8 +192,9 @@ fun App(openMail: Boolean, onMailOpened: () -> Unit, openTarget: String?, onTarg
             when (stack.last()) {
                 Screen.Home -> HomeScreen(onOpen = { go(it) }, onOpenPumps = { pumpsOpen = true })
                 Screen.Music -> MusicHubScreen(onBack = { back() }, onOpen = { go(it) })
-                Screen.YtMusic -> YtMusicScreen(onBack = { back() })
-                Screen.Radio -> RadioScreen(onBack = { back() })
+                Screen.YtMusic -> YtMusicScreen(onBack = { back() }, onOpenPlayer = { go(Screen.Player) })
+                Screen.Radio -> RadioScreen(onBack = { back() }, onOpenPlayer = { go(Screen.Player) })
+                Screen.Player -> PlayerScreen(onBack = { back() }, skin = skin)
                 Screen.Network -> NetworkScreen(onBack = { back() }, onOpen = { go(it) })
                 Screen.Speedtest -> SpeedtestScreen(onBack = { back() })
                 Screen.Wifi -> WifiScreen(onBack = { back() })
@@ -213,7 +219,7 @@ fun App(openMail: Boolean, onMailOpened: () -> Unit, openTarget: String?, onTarg
                 Screen.GoogleSettings -> GoogleSettingsScreen(onBack = { back() })
                 Screen.AsajSettings -> AsajSettingsScreen(onBack = { back() })
                 Screen.CamSettings -> CamSettingsScreen(onBack = { back() })
-                Screen.Theme -> ThemeScreen(themeMode, onTheme, onBack = { back() })
+                Screen.Theme -> ThemeScreen(themeMode, onTheme, skin, onSkin, onBack = { back() })
                 Screen.About -> AboutScreen(onBack = { back() })
                 Screen.Schematic -> SchematicScreen(onBack = { back() })
                 Screen.Protocol -> ProtocolScreen(onBack = { back() })
