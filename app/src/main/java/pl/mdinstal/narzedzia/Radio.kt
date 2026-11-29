@@ -255,12 +255,32 @@ class RadioService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         session = MediaSession.Builder(this, player).build()
+        val auto = AutoPlay(applicationContext, player, scope)
         // Automatyczna playlista „Historia odtwarzania” (YT Music) — zapisujemy tu, żeby działało też w tle
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                mediaItem?.toYtTrack()?.let { try { MusicStore.addHistory(applicationContext, it) } catch (e: Exception) { } }
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) auto.reset()
+                mediaItem?.toYtTrack()?.let {
+                    try {
+                        MusicStore.addHistory(applicationContext, it)
+                        if (mediaItem?.isAuto != true) MusicStore.addPick(applicationContext, it)
+                    } catch (e: Exception) { }
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) { auto.skipBroken() }
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) auto.playbackOk()
             }
         })
+
+        // Autoodtwarzanie podobnych utworów YT Music (w usłudze, więc działa też przy zgaszonym ekranie)
+        scope.launch {
+            while (isActive) {
+                delay(1000)
+                try { auto.tick() } catch (e: Exception) { }
+            }
+        }
 
         // Crossfade między utworami z playlisty YT Music (radio bez zmian).
         // Główny odtwarzacz trzyma kolejkę i sesję. Tuż przed końcem utworu drugi, tymczasowy odtwarzacz ("ogon")

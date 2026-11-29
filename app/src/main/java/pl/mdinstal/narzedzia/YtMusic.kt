@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.History
@@ -165,10 +166,38 @@ object MusicStore {
     }
 
     @Synchronized
-    fun removeFromHistory(c: Context, id: String) { saveHistory(c, history(c).filter { it.id != id }) }
+    fun removeFromHistory(c: Context, id: String) {
+        saveHistory(c, history(c).filter { it.id != id })
+        savePicks(c, picks(c).filter { it.id != id })
+    }
 
     @Synchronized
-    fun clearHistory(c: Context) { saveHistory(c, emptyList()) }
+    fun clearHistory(c: Context) {
+        saveHistory(c, emptyList())
+        sp(c).edit().remove("picks").apply()
+    }
+
+    /** Utwory włączone świadomie (nie przez autoodtwarzanie): na nich opierają się propozycje. */
+    fun picks(c: Context): List<Track> = try {
+        val t = JSONArray(sp(c).getString("picks", "[]"))
+        (0 until t.length()).map { j ->
+            val x = t.getJSONObject(j)
+            Track(x.optString("id"), x.optString("title"), x.optString("artist"), x.optString("thumb"), x.optLong("dur"))
+        }.filter { it.id.isNotEmpty() }
+    } catch (e: Exception) {
+        emptyList()
+    }
+
+    private fun savePicks(c: Context, l: List<Track>) {
+        val t = JSONArray()
+        l.forEach { t.put(JSONObject().put("id", it.id).put("title", it.title).put("artist", it.artist).put("thumb", it.thumb).put("dur", it.durationSec)) }
+        sp(c).edit().putString("picks", t.toString()).apply()
+    }
+
+    @Synchronized
+    fun addPick(c: Context, t: Track) {
+        savePicks(c, (listOf(t) + picks(c).filter { it.id != t.id }).take(HISTORY_MAX))
+    }
 
     fun save(c: Context, l: List<Playlist>) {
         val a = JSONArray()
@@ -284,6 +313,15 @@ object YtNp {
         return out.distinctBy { it.id }
     }
 
+    /** Pierwsza porcja miksu (automatycznej playlisty YouTube) spod adresu watch?v=…&list=RD… */
+    fun mixTracks(url: String): List<Track> {
+        init()
+        val info = PlaylistInfo.getInfo(ServiceList.YouTube, url)
+        val out = info.relatedItems.mapNotNull { trackOf(it) }.distinctBy { it.id }
+        if (out.isEmpty()) info.errors.firstOrNull()?.let { throw IOException(it.message ?: it.javaClass.simpleName, it) }
+        return out
+    }
+
     /** Adres strumienia audio (m4a, jeśli jest); adresy wygasają po kilku godzinach, więc trzymamy je krótko. */
     fun streamUrl(id: String): String {
         urlCache[id]?.let { if (System.currentTimeMillis() - it.second < 2 * 3600_000L) return it.first }
@@ -307,7 +345,8 @@ object YtNp {
     }
 }
 
-private fun Track.toMediaItem(): MediaItem =
+/** [auto] = utwór dołożony jako propozycja, a nie wybrany przez użytkownika. */
+fun Track.toMediaItem(auto: Boolean = false): MediaItem =
     MediaItem.Builder()
         .setMediaId(id)
         .setUri("ytm://$id")
@@ -316,11 +355,13 @@ private fun Track.toMediaItem(): MediaItem =
                 .setTitle(title)
                 .setArtist(artist)
                 .setAlbumTitle("YouTube Music")
-                .setExtras(android.os.Bundle().apply { putLong("dur", durationSec) })
+                .setExtras(android.os.Bundle().apply { putLong("dur", durationSec); putBoolean("auto", auto) })
                 .also { if (thumb.startsWith("http")) it.setArtworkUri(Uri.parse(thumb)) }
                 .build()
         )
         .build()
+
+val MediaItem.isAuto: Boolean get() = mediaMetadata.extras?.getBoolean("auto") == true
 
 /** Odtwarza Track z MediaItem utworu z YT Music (null dla radia i innych źródeł). */
 fun MediaItem.toYtTrack(): Track? {
@@ -382,7 +423,7 @@ fun MusicHubScreen(onBack: () -> Unit, onOpen: (Screen) -> Unit) {
 // ─────────────────────────────────────────────────────────────────────
 
 // Kolejność = kolejność zakładek na ekranie (Playlisty pierwsze, Szukaj druga) — jak w radiu
-private enum class YtTab { PLAYLISTS, SEARCH }
+private enum class YtTab { FOR_YOU, PLAYLISTS, SEARCH }
 
 @Composable
 fun YtMusicScreen(onBack: () -> Unit) {
@@ -391,9 +432,10 @@ fun YtMusicScreen(onBack: () -> Unit) {
     val cs = MaterialTheme.colorScheme
 
     val lists = remember { mutableStateListOf<Playlist>().apply { addAll(MusicStore.playlists(ctx)) } }
-    // Gdy są jakieś playlisty, to one są widokiem głównym; bez playlist startujemy od wyszukiwarki
-    var tab by remember { mutableStateOf(if (lists.isNotEmpty()) YtTab.PLAYLISTS else YtTab.SEARCH) }
     var history by remember { mutableStateOf(MusicStore.history(ctx)) }
+    // Gdy są jakieś playlisty, to one są widokiem głównym; bez playlist propozycje, a na świeżej instalacji wyszukiwarka
+    var tab by remember { mutableStateOf(if (lists.isNotEmpty()) YtTab.PLAYLISTS else if (history.isNotEmpty()) YtTab.FOR_YOU else YtTab.SEARCH) }
+    var autoplay by remember { mutableStateOf(Prefs.autoplay(ctx)) }
     var clearHistoryAsk by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<Track>>(emptyList()) }
@@ -536,7 +578,8 @@ fun YtMusicScreen(onBack: () -> Unit) {
         }
     }
 
-    fun playQueue(tracks: List<Track>, start: Int) {
+    /** [restAuto] = poza utworem startowym reszta to propozycje (miks). */
+    fun playQueue(tracks: List<Track>, start: Int, restAuto: Boolean = false) {
         val c = controller ?: return
         if (tracks.isEmpty()) return
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -545,12 +588,18 @@ fun YtMusicScreen(onBack: () -> Unit) {
         error = ""
         val t = tracks[start]
         nowId = t.id; nowTitle = t.title; nowArtist = t.artist; nowThumb = t.thumb
-        c.setMediaItems(tracks.map { it.toMediaItem() }, start, 0L)
+        c.setMediaItems(tracks.mapIndexed { i, x -> x.toMediaItem(auto = restAuto && i != start) }, start, 0L)
         c.prepare()
         c.play()
     }
 
-    /** Dodaje utwory na koniec bieżącej kolejki; gdy nic z YT Music nie gra, zaczyna je odtwarzać. */
+    /** Pojedynczy wybrany utwór: przy autoodtwarzaniu dalej lecą podobne, bez niego reszta listy. */
+    fun playPicked(tracks: List<Track>, i: Int) {
+        // przy włączonym powtarzaniu autoodtwarzanie nie działa, więc gramy listę jak dawniej
+        if (autoplay && controller?.repeatMode == Player.REPEAT_MODE_OFF) playQueue(listOf(tracks[i]), 0) else playQueue(tracks, i)
+    }
+
+    /** Dodaje utwory na koniec bieżącej kolejki (przed propozycjami); gdy nic z YT Music nie gra, zaczyna je odtwarzać. */
     fun enqueue(tracks: List<Track>) {
         val c = controller ?: return
         if (tracks.isEmpty()) return
@@ -559,7 +608,9 @@ fun YtMusicScreen(onBack: () -> Unit) {
         if (!ytActive) {
             playQueue(tracks, 0)
         } else {
-            c.addMediaItems(tracks.map { it.toMediaItem() })
+            var at = c.mediaItemCount
+            for (i in c.currentMediaItemIndex + 1 until c.mediaItemCount) if (c.getMediaItemAt(i).isAuto) { at = i; break }
+            c.addMediaItems(at, tracks.map { it.toMediaItem() })
             android.widget.Toast.makeText(ctx, "Dodano do kolejki: ${tracks.size}", android.widget.Toast.LENGTH_SHORT).show()
         }
     }
@@ -612,6 +663,7 @@ fun YtMusicScreen(onBack: () -> Unit) {
         ) {
             if (currentList == null && pl == null) {
                 Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    YtTabChip("Dla Ciebie", Icons.Filled.AutoAwesome, tab == YtTab.FOR_YOU) { history = MusicStore.history(ctx); tab = YtTab.FOR_YOU; selected.clear() }
                     YtTabChip("Playlisty", Icons.Filled.QueueMusic, tab == YtTab.PLAYLISTS) { tab = YtTab.PLAYLISTS }
                     YtTabChip("Szukaj", Icons.Filled.Search, tab == YtTab.SEARCH) { tab = YtTab.SEARCH }
                 }
@@ -737,6 +789,20 @@ fun YtMusicScreen(onBack: () -> Unit) {
                     }
                 }
 
+                // ── propozycje ──
+                tab == YtTab.FOR_YOU -> {
+                    ForYouTab(
+                        history = history,
+                        lists = lists.toList(),
+                        nowId = nowId,
+                        autoplay = autoplay,
+                        onAutoplay = { autoplay = it; Prefs.setAutoplay(ctx, it) },
+                        onPlay = { l, i -> playPicked(l, i) },
+                        onPlayMix = { playQueue(it, 0, restAuto = true) },
+                        onAdd = { addTargets = listOf(it) }
+                    )
+                }
+
                 // ── wyszukiwarka ──
                 tab == YtTab.SEARCH -> {
                     SearchField(
@@ -808,7 +874,7 @@ fun YtMusicScreen(onBack: () -> Unit) {
                                     current = nowId == t.id,
                                     onPlay = {
                                         if (selected.isNotEmpty()) { if (t.id in selected) selected.remove(t.id) else selected.add(t.id) }
-                                        else playQueue(results, i)
+                                        else playPicked(results, i)
                                     },
                                     actionIcon = Icons.Filled.Add,
                                     actionDesc = "Dodaj do playlisty",
@@ -1032,7 +1098,7 @@ fun YtMusicScreen(onBack: () -> Unit) {
 }
 
 @Composable
-private fun Thumb(url: String, size: Dp) {
+fun Thumb(url: String, size: Dp) {
     val ctx = LocalContext.current
     val cs = MaterialTheme.colorScheme
     val bmp by produceState<Bitmap?>(null, url) {
@@ -1053,7 +1119,7 @@ private fun Thumb(url: String, size: Dp) {
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun TrackRow(
+fun TrackRow(
     t: Track,
     current: Boolean,
     onPlay: () -> Unit,
@@ -1105,7 +1171,7 @@ private fun YtTabChip(text: String, icon: androidx.compose.ui.graphics.vector.Im
             .clip(RoundedCornerShape(50))
             .background(if (selected) YT_RED.copy(alpha = 0.14f) else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 11.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(icon, contentDescription = null, tint = if (selected) YT_RED else cs.onSurfaceVariant, modifier = Modifier.size(18.dp))

@@ -17,6 +17,10 @@ object Prefs {
     fun lastUpdateCheck(c: Context): Long = sp(c).getLong("upd_check", 0L)
     fun setLastUpdateCheck(c: Context, t: Long) { sp(c).edit().putLong("upd_check", t).apply() }
 
+    /** Autoodtwarzanie podobnych utworów w YT Music po końcu kolejki. */
+    fun autoplay(c: Context): Boolean = sp(c).getBoolean("yt_autoplay", true)
+    fun setAutoplay(c: Context, v: Boolean) { sp(c).edit().putBoolean("yt_autoplay", v).apply() }
+
     fun favorites(c: Context): List<Station> =
         readList(sp(c).getString("fav", "[]")) { Station(it.optString("name"), it.optString("url"), it.optString("logo")) }
             .filter { it.url.isNotEmpty() }
