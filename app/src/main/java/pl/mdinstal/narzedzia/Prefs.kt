@@ -17,6 +17,10 @@ object Prefs {
     fun lastUpdateCheck(c: Context): Long = sp(c).getLong("upd_check", 0L)
     fun setLastUpdateCheck(c: Context, t: Long) { sp(c).edit().putLong("upd_check", t).apply() }
 
+    /** Czy sekcja z numerem seryjnym i przełącznikami w szczegółach pompy jest rozwinięta. */
+    fun pumpCardExpanded(c: Context): Boolean = sp(c).getBoolean("pump_card_expanded", false)
+    fun setPumpCardExpanded(c: Context, v: Boolean) { sp(c).edit().putBoolean("pump_card_expanded", v).apply() }
+
     /** Wygląd dużego odtwarzacza: "classic" albo "winamp". */
     fun playerSkin(c: Context): String = sp(c).getString("player_skin", "classic") ?: "classic"
     fun setPlayerSkin(c: Context, v: String) { sp(c).edit().putString("player_skin", v).apply() }

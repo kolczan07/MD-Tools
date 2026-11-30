@@ -44,6 +44,8 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Report
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -756,9 +758,9 @@ private fun DetailBody(
         if (q.isNotEmpty()) groups.flatMap { it.second }.filter { it.keyword.lowercase().contains(q) }
         else groups.firstOrNull { it.first == active }?.second.orEmpty()
 
+    var expanded by remember { mutableStateOf(Prefs.pumpCardExpanded(ctx)) }
+
     LazyColumn(Modifier.fillMaxSize()) {
-        item { PumpSummaryCard(pump, d, current) }
-        if (d.alarm || d.warning) item { FaultCard(d, current, saveMsg, onReset) }
         item {
             AppCard(
                 Modifier
@@ -766,61 +768,76 @@ private fun DetailBody(
                     .padding(bottom = 8.dp)
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier
-                                .size(10.dp)
-                                .clip(CircleShape)
-                                .background(if (pump.online) OnlineGreen else MaterialTheme.colorScheme.outline)
+                    // Nagłówek (zawsze widoczny): numer seryjny i status; dotknięcie zwija albo rozwija sekcję.
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            expanded = !expanded
+                            Prefs.setPumpCardExpanded(ctx, expanded)
+                        },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            pump.serial, Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 16.sp,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(pump.serial, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface)
-                            SubText(pump.model)
-                        }
+                        // Włączony tryb Live albo edycja ma być widoczny także po zwinięciu.
+                        if (!expanded && liveMode) InfoChip("Live", bad = false)
+                        if (!expanded && editMode) InfoChip("Edycja", bad = true)
                         StatusPill(pump.status, pump.online)
+                        Icon(
+                            if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                            contentDescription = if (expanded) "Zwiń" else "Rozwiń",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        InfoChip("Alarmy: ${if (d.alarm) "TAK" else "nie"}", bad = d.alarm)
-                        InfoChip("Ostrzeżenia: ${if (d.warning) "TAK" else "nie"}", bad = d.warning)
-                    }
-                    SubText(
-                        "Oprogramowanie: ${d.sw.ifBlank { "—" }} · SBC: ${d.sbc.ifBlank { "—" }}" +
-                            if (d.connection.isNotBlank()) " · ${d.connection}" else ""
-                    )
+                    // Komunikaty zostają widoczne również w zwiniętej sekcji.
                     if (error != null) {
                         Text("Błąd odświeżania: $error", fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
                     }
                     if (saveMsg != null) {
                         Text(saveMsg, fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
                     }
-                    SubText(
-                        "Na żywo: ${liveStatus.ifBlank { "—" }}" +
-                            if (liveMode) " · ramek: ${frames.size}" +
-                                (frames.lastOrNull()?.let { " · ostatnia: ${clockText(it.t)}" } ?: "") else ""
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                            Switch(checked = liveMode, onCheckedChange = { onToggleLive() })
-                            Text("  Live", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
+                    if (expanded) {
+                        SubText(pump.model)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            InfoChip("Alarmy: ${if (d.alarm) "TAK" else "nie"}", bad = d.alarm)
+                            InfoChip("Ostrzeżenia: ${if (d.warning) "TAK" else "nie"}", bad = d.warning)
                         }
-                        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                            Switch(checked = editMode, enabled = !liveMode, onCheckedChange = { onToggleEdit() })
-                            Text("  Edycja", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
+                        SubText(
+                            "Oprogramowanie: ${d.sw.ifBlank { "—" }} · SBC: ${d.sbc.ifBlank { "—" }}" +
+                                if (d.connection.isNotBlank()) " · ${d.connection}" else ""
+                        )
+                        SubText(
+                            "Na żywo: ${liveStatus.ifBlank { "—" }}" +
+                                if (liveMode) " · ramek: ${frames.size}" +
+                                    (frames.lastOrNull()?.let { " · ostatnia: ${clockText(it.t)}" } ?: "") else ""
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                                Switch(checked = liveMode, onCheckedChange = { onToggleLive() })
+                                Text("  Live", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
+                            }
+                            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                                Switch(checked = editMode, enabled = !liveMode, onCheckedChange = { onToggleEdit() })
+                                Text("  Edycja", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
+                            }
                         }
-                    }
-                    if (liveMode) SubText("Tryb Live włączony: edycja zablokowana.")
-                    else if (editMode) SubText("Edycja włączona: dotknij pola z ✎.")
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Button(enabled = !loading, onClick = onRefresh) { Text(if (loading) "Odświeżanie…" else "Odśwież") }
-                        TextButton(onClick = onOpenPortal) { Text("Otwórz w portalu") }
+                        if (liveMode) SubText("Tryb Live włączony: edycja zablokowana.")
+                        else if (editMode) SubText("Edycja włączona: dotknij pola z ✎.")
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Button(enabled = !loading, onClick = onRefresh) { Text(if (loading) "Odświeżanie…" else "Odśwież") }
+                            TextButton(onClick = onOpenPortal) { Text("Otwórz w portalu") }
+                        }
                     }
                 }
             }
         }
+        item { PumpSummaryCard(pump, d, current) }
+        if (d.alarm || d.warning) item { FaultCard(d, current, saveMsg, onReset) }
         item {
             SearchField(
                 value = query,
