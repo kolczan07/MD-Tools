@@ -3,6 +3,7 @@ package pl.mdinstal.narzedzia
 import android.annotation.SuppressLint
 import android.content.res.Configuration
 import android.net.Uri
+import android.os.Build
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
@@ -38,9 +39,10 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.fragment.app.FragmentActivity
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.json.JSONTokener
 import kotlin.coroutines.resume
@@ -398,22 +400,14 @@ private fun autofillJs(user: String, pass: String, remember: Boolean, autoSubmit
 @Composable
 fun IglutechScreen(onBack: () -> Unit, openSerial: String? = null) {
     val ctx = LocalContext.current
-    val activity = ctx as FragmentActivity
     var ready by remember { mutableStateOf(false) }
     var creds by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
     var web by remember { mutableStateOf<WebView?>(null) }
 
+    // Tożsamość jest potwierdzana przy wejściu z kafelka Iglutech, więc tu już nie pytamy.
     LaunchedEffect(Unit) {
-        if (Prefs.hasCreds(ctx)) {
-            authenticate(activity, "Logowanie do Iglutech", "Potwierdź tożsamość, aby wpisać zapisane dane") { ok ->
-                if (ok) creds = Prefs.creds(ctx)
-                Log.d(TAG, "auth ok=$ok, creds loaded=${creds != null}")
-                ready = true
-            }
-        } else {
-            Log.d(TAG, "brak zapisanych danych logowania")
-            ready = true
-        }
+        creds = withContext(Dispatchers.IO) { Prefs.creds(ctx) }
+        ready = true
     }
 
     // Odczytuje listę pomp (przez API, a zapasowo ze strony), gdy WebView jest na stronie Iglutech:
@@ -562,14 +556,54 @@ fun IglutechScreen(onBack: () -> Unit, openSerial: String? = null) {
 }
 
 
+private fun isIgluLogin(url: String?): Boolean =
+    isIglu(url) && url!!.startsWith("https://") && url.contains("/Account/Login", ignoreCase = true)
+
 /**
- * Niewidoczna synchronizacja listy pomp po starcie aplikacji. Ładuje portal w WebView ukrytym
- * pod interfejsem (sesja z ciasteczek, bez wpisywania hasła), odczytuje listę urządzeń (przez API,
- * a zapasowo z tabeli) i kończy. Gdy sesja wygasła i portal pokazuje logowanie, kończy ze stanem "login".
+ * Ciche logowanie w ukrytym WebView: gdy portal pokazuje stronę logowania, wpisuje zapisane dane i wysyła
+ * formularz (raz na WebView). Jeśli po wysłaniu wraca formularz logowania, dane uznajemy za odrzucone.
+ */
+internal fun WebView.useIgluAutoLogin() {
+    val app = context.applicationContext
+    var submitted = false
+    isFocusable = false
+    isFocusableInTouchMode = false
+    if (Build.VERSION.SDK_INT >= 26) importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+    webChromeClient = object : WebChromeClient() {
+        override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
+            if (msg.message() == "IGL-AF: submitted") submitted = true
+            return true
+        }
+    }
+    webViewClient = object : WebViewClient() {
+        override fun onPageFinished(view: WebView, url: String?) {
+            if (!isIgluLogin(url)) return
+            if (submitted) {
+                view.postDelayed({
+                    if (isIgluLogin(view.url)) {
+                        view.evaluateJavascript("!!document.querySelector('input[type=password]')") { r ->
+                            if (r == "true") Prefs.setIgluLoginBlocked(app, true)
+                        }
+                    }
+                }, 1500)
+                return
+            }
+            if (Prefs.igluLoginBlocked(app)) return
+            val cr = Prefs.creds(app) ?: return
+            view.evaluateJavascript(autofillJs(cr.first, cr.second, cr.third), null)
+        }
+    }
+}
+
+/**
+ * Niewidoczna synchronizacja listy pomp po otwarciu aplikacji. Ładuje portal w WebView ukrytym
+ * pod interfejsem, w razie potrzeby loguje się zapisanymi danymi (token trafia do [IgluToken]),
+ * odczytuje listę urządzeń (przez API, a zapasowo z tabeli) i kończy. Stan "login": brak zapisanych
+ * danych albo logowanie nie zdążyło; "badpass": portal odrzucił dane.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun PumpSyncView(onDone: () -> Unit) {
+fun PumpSyncView(onDone: (Boolean) -> Unit) {
     val ctx = LocalContext.current
     var web by remember { mutableStateOf<WebView?>(null) }
 
@@ -590,7 +624,7 @@ fun PumpSyncView(onDone: () -> Unit) {
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                 // Ukryta strona nie ma reagować na dotyk.
                 setOnTouchListener { _, _ -> true }
-                webViewClient = WebViewClient()
+                useIgluAutoLogin()
                 web = this
                 loadUrl(IGLU_URL)
             }
@@ -603,21 +637,30 @@ fun PumpSyncView(onDone: () -> Unit) {
         PumpStore.setSync(ctx, "running")
         val start = System.currentTimeMillis()
         var state = "timeout"
-        while (System.currentTimeMillis() - start < 30_000) {
+        val hasCreds = withContext(Dispatchers.IO) { Prefs.hasCreds(ctx) }
+        while (System.currentTimeMillis() - start < 60_000) {
             delay(2000)
             val url = w.url ?: continue
             if (!isIglu(url)) continue
             if (url.contains("/Account/Login", ignoreCase = true)) {
                 state = "login"
-                break
+                if (!hasCreds) break
+                if (Prefs.igluLoginBlocked(ctx)) {
+                    state = "badpass"
+                    break
+                }
+                continue // czekamy, aż ciche logowanie przejdzie
             }
+            state = "timeout"
             val json = try { w.readPumps() } catch (e: Exception) { null }
             if (!json.isNullOrBlank() && PumpStore.merge(ctx, json) > 0) {
                 state = "ok"
                 break
             }
         }
+        // Zapis ciasteczek sesji na dysk, żeby przetrwały zamknięcie aplikacji.
+        CookieManager.getInstance().flush()
         PumpStore.setSync(ctx, state)
-        onDone()
+        onDone(state == "ok")
     }
 }

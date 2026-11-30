@@ -276,7 +276,8 @@ private fun exportCsv(ctx: android.content.Context, serial: String, frames: List
 
 /**
  * Niewidoczny WebView, który ładuje portal tylko po to, żeby sesja (ciasteczka) odnowiła token
- * w pamięci strony; potem odczytuje go do IgluToken. Kończy po zdobyciu tokenu albo po 30 s.
+ * w pamięci strony (w razie potrzeby loguje się zapisanymi danymi); potem odczytuje go do IgluToken.
+ * Kończy po zdobyciu tokenu albo po 45 s.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -299,7 +300,7 @@ private fun TokenFetchView(onDone: () -> Unit) {
                 setBackgroundColor(0xFF070B14.toInt())
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                 setOnTouchListener { _, _ -> true }
-                webViewClient = WebViewClient()
+                useIgluAutoLogin()
                 web = this
                 loadUrl(DETAIL_PORTAL_URL)
             }
@@ -310,7 +311,7 @@ private fun TokenFetchView(onDone: () -> Unit) {
     LaunchedEffect(web) {
         val w = web ?: return@LaunchedEffect
         val start = System.currentTimeMillis()
-        while (System.currentTimeMillis() - start < 30_000 && !IgluToken.valid()) {
+        while (System.currentTimeMillis() - start < 45_000 && !IgluToken.valid()) {
             delay(1500)
             try {
                 val raw = w.evalJs(TOKEN_JS)

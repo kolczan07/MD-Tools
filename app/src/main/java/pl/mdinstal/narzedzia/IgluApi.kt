@@ -250,6 +250,8 @@ internal suspend fun WebView.readPumps(): String? {
             val token = o.optString("t")
             if (token.isNotBlank()) {
                 IgluToken.set(token)
+                // Jest sesja, więc ewentualna blokada cichego logowania jest nieaktualna.
+                if (Prefs.igluLoginBlocked(ctx)) Prefs.setIgluLoginBlocked(ctx, false)
                 val json = withContext(Dispatchers.IO) { IgluApi.fetchPumps(token) }
                 if (json != "[]") {
                     Log.d(API_TAG, "lista z API, token z ${o.optString("w")}")

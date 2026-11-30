@@ -717,7 +717,7 @@ fun MailScreen(onBack: () -> Unit, onOpenAccounts: () -> Unit = {}) {
                 val q = searchQuery()
                 if (!more && rows.isEmpty() && query.isBlank() && !(onlyUnread && label == "INBOX")) {
                     // Pokazujemy od razu ostatnio pobraną listę tego folderu, a świeżą dociągamy w tle.
-                    val cache = if (MailApi.isImap(ctx)) ImapApi.cachedList(ctx, label) else null
+                    val cache = if (MailApi.isImap(ctx)) ImapApi.cachedList(ctx, label) else MailDiskCache.loadList(ctx, label)
                     if (cache != null) {
                         rows.addAll(cache.first)
                         nextToken = cache.second

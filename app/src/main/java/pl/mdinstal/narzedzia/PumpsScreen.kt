@@ -96,6 +96,9 @@ fun PumpsScreen(onBack: () -> Unit, onOpenIglutech: () -> Unit, onOpenPump: (Str
                     val json = withContext(Dispatchers.IO) { IgluApi.fetchPumps(token) }
                     PumpStore.merge(ctx, json)
                 } catch (e: Exception) { }
+            } else {
+                // Token wygasł: ciche logowanie w tle odnowi go i pobierze listę.
+                AutoSync.requestIglu()
             }
             delay(120_000)
         }
@@ -128,7 +131,8 @@ fun PumpsScreen(onBack: () -> Unit, onOpenIglutech: () -> Unit, onOpenPump: (Str
             // Odświeżenie listy z API, o ile jest ważny token z sesji portalu; inaczej podpowiedź.
             val token = IgluToken.token
             if (token == null || !IgluToken.valid()) {
-                android.widget.Toast.makeText(ctx, "Brak sesji portalu. Otwórz portal Iglutech, zaloguj się i wróć.", android.widget.Toast.LENGTH_LONG).show()
+                AutoSync.requestIglu()
+                android.widget.Toast.makeText(ctx, "Loguję do Iglu w tle, lista odświeży się za chwilę.", android.widget.Toast.LENGTH_LONG).show()
             } else if (!pullBusy) {
                 pullScope.launch {
                     pullBusy = true
@@ -166,11 +170,12 @@ fun PumpsScreen(onBack: () -> Unit, onOpenIglutech: () -> Unit, onOpenPump: (Str
             // Błąd pokazujemy dopiero po chwili od zakończenia próby, żeby nie migał przy łączeniu z API.
             // Przy starcie aplikacji próby i tak trwają do 30 s, więc to jest stan końcowy, a nie chwilowy.
             val failure: String? = if (
-                (sync.first == "login" || sync.first == "timeout") &&
+                (sync.first == "login" || sync.first == "timeout" || sync.first == "badpass") &&
                 now - sync.second >= ERROR_DELAY_MS
             ) {
                 when {
-                    sync.first == "login" -> "Nie udało się pobrać listy pomp: wymagane zalogowanie. Otwórz Iglutech Service."
+                    sync.first == "badpass" -> "Iglu odrzuciło logowanie. Popraw dane w Ustawieniach (Konta i integracje) albo zaloguj się w portalu."
+                    sync.first == "login" -> "Nie udało się zalogować do Iglu. Sprawdź dane w Ustawieniach (Konta i integracje) albo otwórz portal."
                     diag.isNotBlank() && !diag.startsWith("API OK") -> "Nie udało się pobrać listy pomp: $diag"
                     else -> "Nie udało się pobrać listy pomp: przekroczono czas oczekiwania."
                 }
@@ -200,8 +205,8 @@ fun PumpsScreen(onBack: () -> Unit, onOpenIglutech: () -> Unit, onOpenPump: (Str
 
             if (pumps.isEmpty()) {
                 Text(
-                    "Brak pomp na liście. Lista pobiera się sama przy każdym uruchomieniu aplikacji, o ile jesteś zalogowany w Iglutech. " +
-                        "Jeśli jest pusta, otwórz Iglutech Service, zaloguj się i zostaw na chwilę stronę z listą urządzeń.",
+                    "Brak pomp na liście. Lista pobiera się sama po otwarciu aplikacji (logowanie danymi z Ustawień). " +
+                        "Jeśli jest pusta, otwórz portal Iglutech i zostaw na chwilę stronę z listą urządzeń.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else {

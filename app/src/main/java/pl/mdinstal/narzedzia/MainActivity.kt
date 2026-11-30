@@ -53,6 +53,8 @@ class MainActivity : FragmentActivity() {
         super.onStart()
         // Przy każdym wejściu do aplikacji: upewnij się, że usługa działa, i od razu sprawdź pocztę (z limitem raz na minutę).
         if (Prefs.mailNotify(this)) MailFast.ensure(this)
+        // Logowanie do Iglu, dane Asaj i poczta w tle.
+        AutoSync.start(this)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -103,8 +105,6 @@ fun App(openMail: Boolean, onMailOpened: () -> Unit, openTarget: String?, onTarg
     var pumpsFromIglu by remember { mutableStateOf(false) }
     // Numer seryjny pompy do otwarcia w Iglutech (po kliknięciu na liście).
     var pendingSerial by remember { mutableStateOf<String?>(null) }
-    // Synchronizacja listy pomp przy każdym uruchomieniu aplikacji.
-    var syncActive by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) {
         // Z powiadomienia o poczcie nie robimy pełnej animacji, żeby nie opóźniać otwarcia skrzynki.
         delay(if (openMail || openTarget != null) 300L else 1600L)
@@ -121,6 +121,12 @@ fun App(openMail: Boolean, onMailOpened: () -> Unit, openTarget: String?, onTarg
     }
 
     fun go(s: Screen) { stack.add(s) }
+    // Wejście do Iglutech (kafelek i widżet) chroni odcisk palca; samo logowanie dzieje się wcześniej w tle.
+    fun openPumps() {
+        authenticate(ctx as FragmentActivity, "Iglutech", "Potwierdź tożsamość") { ok ->
+            if (ok) pumpsOpen = true
+        }
+    }
     // Kliknięcie w powiadomienie o poczcie otwiera ekran Poczty.
     LaunchedEffect(openMail, splash) {
         if (openMail && !splash) {
@@ -141,7 +147,7 @@ fun App(openMail: Boolean, onMailOpened: () -> Unit, openTarget: String?, onTarg
                 else -> null
             }
             if (t == "pumps") {
-                pumpsOpen = true
+                if (!pumpsOpen) openPumps()
             } else if (screen != null) {
                 pumpsOpen = false
                 if (stack.last() != screen) stack.add(screen)
@@ -166,9 +172,12 @@ fun App(openMail: Boolean, onMailOpened: () -> Unit, openTarget: String?, onTarg
     BackHandler(enabled = pumpsOpen) { pumpsOpen = false }
 
     Box(Modifier.fillMaxSize()) {
-        // Niewidoczna synchronizacja listy pomp: WebView pod interfejsem, krótko po starcie.
-        if (syncActive && stack.last() != Screen.Iglutech) {
-            PumpSyncView(onDone = { syncActive = false })
+        // Niewidoczne WebView pod interfejsem: logowanie i synchronizacja Iglu oraz Asaj.
+        if (AutoSync.igluRunning && stack.last() != Screen.Iglutech) {
+            PumpSyncView(onDone = { AutoSync.igluDone(it) })
+        }
+        if (AutoSync.asajRunning) {
+            AsajSyncView(onDone = { AutoSync.asajDone(it) })
         }
 
         if (pumpsOpen) {
@@ -190,7 +199,7 @@ fun App(openMail: Boolean, onMailOpened: () -> Unit, openTarget: String?, onTarg
         } else {
             // Ekrany są rozłączne: wyświetlany jest dokładnie jeden naraz.
             when (stack.last()) {
-                Screen.Home -> HomeScreen(onOpen = { go(it) }, onOpenPumps = { pumpsOpen = true })
+                Screen.Home -> HomeScreen(onOpen = { go(it) }, onOpenPumps = { openPumps() })
                 Screen.Music -> MusicHubScreen(onBack = { back() }, onOpen = { go(it) })
                 Screen.YtMusic -> YtMusicScreen(onBack = { back() }, onOpenPlayer = { go(Screen.Player) })
                 Screen.Radio -> RadioScreen(onBack = { back() }, onOpenPlayer = { go(Screen.Player) })

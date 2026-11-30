@@ -121,7 +121,7 @@ fun IgluSettingsScreen(onBack: () -> Unit) {
                 .verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)
         ) {
-            SubText("Login i hasło będą automatycznie wpisywane na stronie logowania Iglutech. Są szyfrowane w pamięci telefonu.")
+            SubText("Aplikacja po otwarciu sama loguje się tymi danymi do Iglutech. Są szyfrowane w pamięci telefonu, a wejście do Iglutech chroni odcisk palca.")
             LabeledField("Login:", user, { user = it })
             LabeledField("Hasło:", pass, { pass = it }, password = true)
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -137,6 +137,7 @@ fun IgluSettingsScreen(onBack: () -> Unit) {
                             if (Prefs.saveCreds(ctx, user.trim(), pass, rememberMe)) {
                                 pass = ""
                                 status = "Zapisano ✓"
+                                AutoSync.requestIglu()
                             } else status = "Nie udało się zapisać (brak dostępu do magazynu kluczy)."
                         } else status = "Anulowano."
                     }

@@ -71,6 +71,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -96,7 +97,9 @@ import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -124,6 +127,12 @@ class AsajDoc(
     val fileName: String
         get() = number.replace(Regex("[^A-Za-z0-9]+"), "-").trim('-') + "_" + date.trim() + ".pdf"
 }
+
+/** Portal odrzucił login lub hasło. */
+private class AsajLoginRejected : IOException("Logowanie nie powiodło się. Sprawdź login i hasło w Ustawieniach.")
+
+/** Ostatnio pobrany limit (tylko w pamięci), żeby ekran Asaj pokazał go od razu. */
+@Volatile private var asajLimitMemory: AsajLimit? = null
 
 /** Limit kredytowy: wartość dostępna (główna), nadana, pozostałe środki i termin płatności. */
 class AsajLimit(val usable: String, val granted: String, val remaining: String, val term: String)
@@ -216,7 +225,7 @@ private class AsajSession(private val web: WebView, private val bridge: AsajBrid
                 "headers:{'Content-Type':'application/x-www-form-urlencoded'},body:b});" +
                 "return r.status;"
         run(body)
-        if (!isLoggedIn()) throw IOException("Logowanie nie powiodło się. Sprawdź login i hasło w Ustawieniach.")
+        if (!isLoggedIn()) throw AsajLoginRejected()
     }
 
     suspend fun login(user: String, pass: String) = lock.withLock { ensureLogin(user, pass) }
@@ -378,6 +387,50 @@ private fun monthStats(docs: List<AsajDoc>, hasMore: Boolean): MonthStats {
         complete = !hasMore || coversMonth(docs, m))
 }
 
+/** Czy zapamiętanej listy brakuje do filtrów i sum: min. 15 wybranych, pierwsza FV (od 1000 zł) i początek miesiąca. */
+private fun needMoreDocs(list: List<AsajDoc>, sel: (AsajDoc) -> Boolean): Boolean =
+    list.count(sel) < 15 || list.none { isCountedFv(it) } || !coversMonth(list, currentMonth())
+
+/** Dociąga do zapamiętanej listy nowe dokumenty (i w razie potrzeby starsze). Zwraca listę i "czy są dalsze strony". */
+private suspend fun fetchAsajDocs(
+    session: AsajSession,
+    cached: List<AsajDoc>,
+    hasMore: Boolean,
+    sel: (AsajDoc) -> Boolean
+): Pair<List<AsajDoc>, Boolean> {
+    fun key(d: AsajDoc) = d.pdfUrl + "|" + d.number
+    val known = HashSet<String>()
+    cached.forEach { known.add(key(it)) }
+
+    // 1) Tylko nowe dokumenty: od strony 1, aż trafimy na stronę, na której nic nowego nie ma.
+    val fresh = ArrayList<AsajDoc>()
+    var more = hasMore
+    var p = 1
+    while (p <= 8) {
+        val n = session.docs(p)
+        val add = n.first.filter { known.add(key(it)) }
+        fresh.addAll(add)
+        if (cached.isEmpty()) more = n.second
+        if (!n.second) { more = false; break }
+        if (add.size < n.first.size) break // doszliśmy do znanych już dokumentów
+        if (cached.isEmpty() && !needMoreDocs(fresh, sel)) break
+        p++
+    }
+    var all: List<AsajDoc> = fresh + cached
+
+    // 2) Jeśli zapamiętanej listy jest za mało na sumy i filtry, dociągamy starsze strony.
+    var next = all.size / 15 + 1
+    var guard = 0
+    while (more && guard < 8 && needMoreDocs(all, sel)) {
+        val n = session.docs(next)
+        all = all + n.first.filter { known.add(key(it)) }
+        more = n.second
+        next++
+        guard++
+    }
+    return all to more
+}
+
 private const val WZ_CHANNEL = "asaj_wz"
 
 private fun canNotify(ctx: Context): Boolean =
@@ -420,6 +473,7 @@ private fun clearAsajCache(ctx: Context) {
     try {
         asajDir(ctx).listFiles()?.forEach { it.delete() }
         AsajDocCache.clear(ctx)
+        asajLimitMemory = null
     } catch (e: Exception) {
     }
 }
@@ -537,6 +591,46 @@ private fun saveToDownloads(ctx: Context, name: String, bytes: ByteArray): Strin
     return "${dir.absolutePath}/$name"
 }
 
+/**
+ * Synchronizacja Asaj w tle po otwarciu aplikacji: logowanie, nowe dokumenty do pamięci podręcznej i limit.
+ * Niczego nie pokazuje; dane widać dopiero po wejściu na ekran Asaj (odcisk palca).
+ */
+@Composable
+fun AsajSyncView(onDone: (Boolean) -> Unit) {
+    val ctx = LocalContext.current
+    val bridge = remember { AsajBridge() }
+    val web = remember { newAsajWebView(ctx, bridge) }
+    AndroidView(factory = { web }, modifier = Modifier.size(1.dp), onRelease = { it.destroy() })
+
+    LaunchedEffect(web) {
+        var ok = false
+        try {
+            val c = withContext(Dispatchers.IO) { Prefs.asajCreds(ctx) }
+            if (c != null) {
+                val session = AsajSession(web, bridge)
+                session.login(c.first, c.second)
+                val cached = withContext(Dispatchers.IO) { AsajDocCache.load(ctx) }
+                val (all, more) = fetchAsajDocs(session, cached?.first.orEmpty(), cached?.second ?: false) {
+                    it.type.equals("WZ", ignoreCase = true) // domyślny filtr ekranu
+                }
+                // Dane logowania mogły zostać w międzyczasie usunięte lub zmienione.
+                if (withContext(Dispatchers.IO) { Prefs.asajCreds(ctx) } == c) {
+                    withContext(Dispatchers.IO) { AsajDocCache.save(ctx, all, more) }
+                    asajLimitMemory = session.limitInfo()
+                    ok = true
+                }
+            }
+        } catch (e: TimeoutCancellationException) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: AsajLoginRejected) {
+            Prefs.setAsajLoginBlocked(ctx, true)
+        } catch (e: Exception) {
+        }
+        onDone(ok)
+    }
+}
+
 /** Ekran hurtowni Asaj: dostępny limit w nagłówku i lista WZ z podglądem PDF. Wejście po odcisku palca. */
 @Composable
 fun AsajScreen(onBack: () -> Unit, onOpenSettings: () -> Unit) {
@@ -553,8 +647,8 @@ fun AsajScreen(onBack: () -> Unit, onOpenSettings: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
-    var limit by remember { mutableStateOf<AsajLimit?>(null) }
-    var limitChecked by remember { mutableStateOf(false) }
+    var limit by remember { mutableStateOf(asajLimitMemory) }
+    var limitChecked by remember { mutableStateOf(asajLimitMemory != null) }
     var docs by remember { mutableStateOf<List<AsajDoc>>(emptyList()) }
     var page by remember { mutableStateOf(0) }
     var hasMore by remember { mutableStateOf(false) }
@@ -617,42 +711,8 @@ fun AsajScreen(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                 status = "Logowanie…"
                 session.login(c.first, c.second)
                 status = "Pobieranie dokumentów…"
-                fun key(d: AsajDoc) = d.pdfUrl + "|" + d.number
-                val cached = docs
-                val known = HashSet<String>()
-                cached.forEach { known.add(key(it)) }
-                // Starsze strony dociągamy tylko, gdy zapamiętanej listy brakuje do filtrów i sum:
-                // min. 15 wybranych dokumentów, pierwsza FV (od 1000 zł) i początek bieżącego miesiąca.
-                val month = currentMonth()
-                fun needMore(list: List<AsajDoc>) =
-                    list.count { sel(it) } < 15 || list.none { isCountedFv(it) } || !coversMonth(list, month)
-
-                // 1) Tylko nowe dokumenty: od strony 1, aż trafimy na stronę, na której nic nowego nie ma.
-                val fresh = ArrayList<AsajDoc>()
-                var more = hasMore
-                var p = 1
-                while (p <= 8) {
-                    val n = session.docs(p)
-                    val add = n.first.filter { known.add(key(it)) }
-                    fresh.addAll(add)
-                    if (cached.isEmpty()) more = n.second
-                    if (!n.second) { more = false; break }
-                    if (add.size < n.first.size) break // doszliśmy do znanych już dokumentów
-                    if (cached.isEmpty() && !needMore(fresh)) break
-                    p++
-                }
-                var all: List<AsajDoc> = fresh + cached
-
-                // 2) Jeśli zapamiętanej listy jest za mało na sumy i filtry, dociągamy starsze strony.
-                var next = all.size / 15 + 1
-                var guard = 0
-                while (more && guard < 8 && needMore(all)) {
-                    val n = session.docs(next)
-                    all = all + n.first.filter { known.add(key(it)) }
-                    more = n.second
-                    next++
-                    guard++
-                }
+                Prefs.setAsajLoginBlocked(ctx, false)
+                val (all, more) = fetchAsajDocs(session, docs, hasMore) { sel(it) }
                 docs = all
                 page = all.size / 15
                 hasMore = more
@@ -665,6 +725,7 @@ fun AsajScreen(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                 } catch (e: Exception) {
                     null
                 }
+                limit?.let { asajLimitMemory = it }
                 limitChecked = true
             } catch (e: CancellationException) {
                 throw e
@@ -813,6 +874,18 @@ fun AsajScreen(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                 hasMore = cached.second
                 page = cached.first.size / 15
             }
+            if (AutoSync.asajRunning) {
+                // Synchronizacja po starcie jeszcze trwa: czekamy na nią zamiast pobierać to samo równolegle.
+                busy = true
+                status = "Synchronizacja w tle…"
+                snapshotFlow { AutoSync.asajRunning }.first { !it }
+                withContext(Dispatchers.IO) { AsajDocCache.load(ctx) }?.let {
+                    docs = it.first
+                    hasMore = it.second
+                    page = it.first.size / 15
+                }
+                asajLimitMemory?.let { limit = it; limitChecked = true }
+            }
             reload()
         }
     }
@@ -833,7 +906,9 @@ fun AsajScreen(onBack: () -> Unit, onOpenSettings: () -> Unit) {
         }
     }
     DisposableEffect(Unit) {
+        AutoSync.asajScreenOpen = true
         onDispose {
+            AutoSync.asajScreenOpen = false
             web.stopLoading()
         }
     }

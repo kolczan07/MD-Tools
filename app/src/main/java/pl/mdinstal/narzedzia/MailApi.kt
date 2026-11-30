@@ -13,8 +13,12 @@ object MailApi {
     suspend fun list(ctx: Context, token: String, label: String, page: String?, text: String, unreadOnly: Boolean): Pair<List<MailRow>, String?> {
         if (isImap(ctx)) return ImapApi.list(ctx, label, page, text, unreadOnly)
         val q = listOfNotNull(if (unreadOnly) "is:unread" else null, text.trim().ifBlank { null }).joinToString(" ")
+        val account = Prefs.mailAccount(ctx)
         val (ids, next) = GmailApi.listThreads(token, label, page, q)
-        return GmailApi.rows(token, ids, label) to next
+        val rows = GmailApi.rows(token, ids, label)
+        // Pierwsza strona folderu zostaje na dysku, żeby Poczta pokazała ją od razu po wejściu.
+        if (page == null && q.isEmpty() && account == Prefs.mailAccount(ctx)) MailDiskCache.saveList(ctx, label, rows, next)
+        return rows to next
     }
 
     fun inboxUnread(ctx: Context, token: String): Int =

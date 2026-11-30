@@ -85,10 +85,23 @@ object Prefs {
     fun saveCreds(c: Context, user: String, pass: String, remember: Boolean): Boolean {
         val s = secure(c) ?: return false
         s.edit().putString("user", user).putString("pass", pass).putBoolean("remember", remember).apply()
+        setIgluLoginBlocked(c, false)
         return true
     }
 
+    /**
+     * Portal odrzucił zapisane dane przy cichym logowaniu: nie próbujemy ponownie (ryzyko blokady konta),
+     * dopóki nie zostaną zapisane od nowa albo logowanie w portalu się nie powiedzie.
+     */
+    fun igluLoginBlocked(c: Context): Boolean = sp(c).getBoolean("iglu_login_blocked", false)
+    fun setIgluLoginBlocked(c: Context, v: Boolean) { sp(c).edit().putBoolean("iglu_login_blocked", v).apply() }
+
+    /** To samo dla Asaj. */
+    fun asajLoginBlocked(c: Context): Boolean = sp(c).getBoolean("asaj_login_blocked", false)
+    fun setAsajLoginBlocked(c: Context, v: Boolean) { sp(c).edit().putBoolean("asaj_login_blocked", v).apply() }
+
     fun clearCreds(c: Context) {
+        setIgluLoginBlocked(c, false)
         secure(c)?.edit()?.remove("user")?.remove("pass")?.remove("remember")?.apply()
     }
 
@@ -107,10 +120,12 @@ object Prefs {
     fun saveAsajCreds(c: Context, user: String, pass: String): Boolean {
         val s = secure(c) ?: return false
         s.edit().putString("asaj_user", user).putString("asaj_pass", pass).apply()
+        setAsajLoginBlocked(c, false)
         return true
     }
 
     fun clearAsajCreds(c: Context) {
+        setAsajLoginBlocked(c, false)
         secure(c)?.edit()?.remove("asaj_user")?.remove("asaj_pass")?.apply()
     }
 
