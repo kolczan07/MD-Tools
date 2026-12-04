@@ -113,6 +113,7 @@ fun NetworkScreen(onBack: () -> Unit, onOpen: (Screen) -> Unit) {
             NetTile("Speedtest", "Prędkość internetu (FIREPROBE)") { onOpen(Screen.Speedtest) }
             NetTile("Skaner WiFi", "Spektrum, kanały i siła sygnału") { onOpen(Screen.Wifi) }
             NetTile("Ping i trasa", "Ping, tracert i test utraty pakietów") { onOpen(Screen.Ping) }
+            NetTile("Test kamer", "Ping wielu kamer naraz: straty i opóźnienia") { onOpen(Screen.CamTest) }
             NetTile("Skaner LAN", "Wykrywanie urządzeń w sieci lokalnej") { onOpen(Screen.Lan) }
             NetTile("SADP Hikvision", "Lista kamer i rejestratorów w sieci, podgląd obrazu") { onOpen(Screen.Sadp) }
         }

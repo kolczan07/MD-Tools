@@ -122,7 +122,7 @@ private fun lanInterface(): NetworkInterface? = try {
     null
 }
 
-private suspend fun sadpScan(ctx: Context, onFound: (SadpDevice) -> Unit) = withContext(Dispatchers.IO) {
+internal suspend fun sadpScan(ctx: Context, onFound: (SadpDevice) -> Unit) = withContext(Dispatchers.IO) {
     val wm = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
     val lock = wm.createMulticastLock("md-sadp").apply { setReferenceCounted(false); acquire() }
     var sock: MulticastSocket? = null

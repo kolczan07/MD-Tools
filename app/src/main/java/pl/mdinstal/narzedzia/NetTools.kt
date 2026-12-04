@@ -62,10 +62,10 @@ private fun runPing(vararg args: String): String {
 }
 
 /** Czas odpowiedzi w ms albo null, gdy pakiet przepadł. */
-private fun pingOnce(ip: String): Float? =
-    TIME_RE.find(runPing("-c", "1", "-W", "1", ip))?.groupValues?.get(1)?.toFloatOrNull()
+internal fun pingOnce(ip: String, size: Int = 56): Float? =
+    TIME_RE.find(runPing("-c", "1", "-W", "1", "-s", size.toString(), ip))?.groupValues?.get(1)?.toFloatOrNull()
 
-private fun resolve4(host: String): String =
+internal fun resolve4(host: String): String =
     InetAddress.getAllByName(host).firstOrNull { it is Inet4Address }?.hostAddress
         ?: throw java.net.UnknownHostException(host)
 
@@ -76,9 +76,9 @@ private fun gateway(ctx: Context): String? {
     return lp.routes.firstOrNull { it.isDefaultRoute && it.gateway is Inet4Address }?.gateway?.hostAddress
 }
 
-private fun ms(v: Float): String = String.format(Locale("pl", "PL"), if (v < 10f) "%.1f ms" else "%.0f ms", v)
+internal fun ms(v: Float): String = String.format(Locale("pl", "PL"), if (v < 10f) "%.1f ms" else "%.0f ms", v)
 
-private class PingStats {
+internal class PingStats {
     var sent = 0
     var received = 0
     var min = Float.MAX_VALUE
@@ -106,14 +106,17 @@ private class PingStats {
         prev = t
     }
 
+    val lost get() = sent - received
+    val lossPercent get() = if (sent == 0) 0.0 else lost * 100.0 / sent
+    val avg get() = if (received == 0) 0f else (sum / received).toFloat()
+
     fun summary(): String {
-        val lost = sent - received
-        val pct = if (sent == 0) 0.0 else lost * 100.0 / sent
+        val pct = lossPercent
         val head = "Wysłane: $sent   Odebrane: $received\nUtracone: $lost (" + String.format(Locale("pl", "PL"), "%.1f", pct) + "%)" +
             "\nNajdłuższa seria strat: $longestStreak"
         if (received == 0) return head
         val jitter = if (jitterN == 0) 0f else (jitterSum / jitterN).toFloat()
-        return head + "\nMin / śr. / maks.: ${ms(min)} / ${ms((sum / received).toFloat())} / ${ms(max)}\nJitter: ${ms(jitter)}"
+        return head + "\nMin / śr. / maks.: ${ms(min)} / ${ms(avg)} / ${ms(max)}\nJitter: ${ms(jitter)}"
     }
 }
 

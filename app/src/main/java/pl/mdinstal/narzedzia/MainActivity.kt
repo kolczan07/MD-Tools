@@ -209,6 +209,7 @@ fun App(openMail: Boolean, onMailOpened: () -> Unit, openTarget: String?, onTarg
                 Screen.Wifi -> WifiScreen(onBack = { back() })
                 Screen.Lan -> LanScreen(onBack = { back() })
                 Screen.Ping -> PingScreen(onBack = { back() })
+                Screen.CamTest -> CamTestScreen(onBack = { back() })
                 Screen.Mail -> MailScreen(onBack = { back() }, onOpenAccounts = { go(Screen.MailAccounts) })
                 Screen.MailSettings -> MailSettingsScreen(onBack = { back() }, onOpenAccounts = { go(Screen.MailAccounts) })
                 Screen.MailAccounts -> MailAccountsScreen(
