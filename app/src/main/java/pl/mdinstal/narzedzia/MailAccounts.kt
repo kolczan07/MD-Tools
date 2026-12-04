@@ -320,6 +320,7 @@ fun MailImapScreen(onBack: () -> Unit) {
     var saveSent by remember { mutableStateOf(initial?.saveSent ?: true) }
     var status by remember { mutableStateOf(if (initial != null) "Wpisz hasło ponownie tylko jeśli chcesz je zmienić." else "") }
     var busy by remember { mutableStateOf(false) }
+    var hint by remember { mutableStateOf("") }
 
     /** Podpowiada serwery z domeny adresu, jeśli pola są jeszcze puste. */
     fun guessHosts() {
@@ -327,6 +328,22 @@ fun MailImapScreen(onBack: () -> Unit) {
         if (d.isEmpty()) return
         if (imapHost.isBlank()) imapHost = "imap.$d"
         if (smtpHost.isBlank()) smtpHost = "smtp.$d"
+    }
+
+    /** Puste albo tylko zgadnięte „imap.domena” serwery zastępuje wykrytymi po domenie i rekordach MX. */
+    suspend fun detectHosts() {
+        val d = email.substringAfter('@', "").trim().lowercase()
+        if (d.isEmpty()) return
+        val guessedImap = imapHost.isBlank() || imapHost.trim().equals("imap.$d", ignoreCase = true)
+        val guessedSmtp = smtpHost.isBlank() || smtpHost.trim().equals("smtp.$d", ignoreCase = true)
+        if (!guessedImap || !guessedSmtp) return
+        status = "Szukam ustawień serwera…"
+        val p = MailAutoConfig.detect(email.trim())
+        if (p == null) { guessHosts(); return }
+        imapHost = p.imapHost; imapPort = p.imapPort.toString(); imapSsl = p.imapSsl
+        smtpHost = p.smtpHost; smtpPort = p.smtpPort.toString(); smtpSsl = p.smtpSsl
+        if (p.savesSentItself) saveSent = false
+        hint = p.note
     }
 
     fun save() {
@@ -439,10 +456,18 @@ fun MailImapScreen(onBack: () -> Unit) {
 
             Button(
                 enabled = !busy,
-                onClick = { guessHosts(); save() },
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        detectHosts()
+                        busy = false
+                        save()
+                    }
+                },
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Zapisz i sprawdź połączenie") }
             if (status.isNotEmpty()) SubText(status)
+            if (hint.isNotEmpty()) SubText(hint)
         }
     }
 }

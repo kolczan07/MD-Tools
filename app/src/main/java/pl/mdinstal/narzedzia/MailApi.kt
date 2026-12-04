@@ -58,6 +58,10 @@ object MailApi {
         if (isImap(ctx)) ImapApi.saveDraft(ctx, raw) else GmailApi.saveDraft(token, raw, threadId)
     }
 
+    fun deleteDraft(ctx: Context, token: String, threadId: String, messageId: String) {
+        if (isImap(ctx)) ImapApi.deleteDraft(ctx, threadId, messageId) else GmailApi.deleteDraft(token, messageId)
+    }
+
     suspend fun recentHeaders(ctx: Context, token: String, label: String, count: Int, names: List<String>): List<List<String>> =
         if (isImap(ctx)) ImapApi.recentHeaders(ctx, label, count, names) else GmailApi.recentHeaders(token, label, count, names)
 }

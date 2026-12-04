@@ -80,7 +80,10 @@ class ComposeInit(
     /** Podpis dopisywany automatycznie pod treścią (w oknie pokazany tylko do podglądu). */
     val signature: String = "",
     /** Cytowana wiadomość (nagłówek + linie z „> ”), zwinięta w oknie i dopisywana przy wysyłce. */
-    val quote: String = ""
+    val quote: String = "",
+    /** Id wiadomości edytowanego szkicu; po zapisie lub wysłaniu stary szkic jest usuwany. */
+    val draftId: String? = null,
+    val attachments: List<OutAttachment> = emptyList()
 )
 
 class MailContact(val email: String, val name: String, val count: Int)
@@ -414,7 +417,7 @@ fun MailComposeScreen(
     var bodyTf by remember { mutableStateOf(TextFieldValue(init.body, TextRange(0))) }
     val body = bodyTf.text
     var showCc by remember { mutableStateOf(init.cc.isNotBlank()) }
-    val atts = remember { mutableStateListOf<OutAttachment>() }
+    val atts = remember { mutableStateListOf<OutAttachment>().apply { addAll(init.attachments) } }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var askClose by remember { mutableStateOf(false) }
@@ -436,7 +439,7 @@ fun MailComposeScreen(
         if (init.quote.isNotBlank()) append("\n\n").append(init.quote.trimEnd())
     }
     fun data() = ComposeData(to.trim(), cc.trim(), subject.trim(), fullBody(), atts.toList(), init.threadId, init.inReplyTo, init.references)
-    val dirty = to != init.to || cc != init.cc || subject != init.subject || body != init.body || atts.isNotEmpty()
+    val dirty = to != init.to || cc != init.cc || subject != init.subject || body != init.body || atts.toList() != init.attachments
 
     fun send() {
         if (busy) return
@@ -492,7 +495,7 @@ fun MailComposeScreen(
 
     val cs = MaterialTheme.colorScheme
     AppScaffold(
-        if (init.threadId != null) "Odpowiedź" else "Nowa wiadomość",
+        if (init.draftId != null) "Szkic" else if (init.threadId != null) "Odpowiedź" else "Nowa wiadomość",
         { tryClose() },
         actions = {
             Button(

@@ -551,7 +551,9 @@ object ImapApi {
             cc = ccOf(m),
             replyTo = try { addrStr(m.replyTo) } catch (e: Exception) { "" },
             msgIdHeader = try { mm.getHeader("Message-ID")?.firstOrNull().orEmpty() } catch (e: Exception) { "" },
-            refs = try { mm.getHeader("References", " ").orEmpty() } catch (e: Exception) { "" }
+            refs = try { mm.getHeader("References", " ").orEmpty() } catch (e: Exception) { "" },
+            draft = role == "DRAFT",
+            subject = subjectOf(m)
         )
     }
 
@@ -870,6 +872,23 @@ object ImapApi {
 
     fun saveDraft(ctx: Context, raw: String) {
         append(ctx, "DRAFT", rawToMessage(ctx, raw), Flags.Flag.DRAFT)
+    }
+
+    /** Usuwa na stałe jeden szkic („DRAFT|UID”) i czyści kopie lokalne wątku. */
+    fun deleteDraft(ctx: Context, threadId: String, messageId: String) {
+        val uid = messageId.substringAfter('|').toLong()
+        forget(threadId)
+        MailDiskCache.removeThread(ctx, threadId)
+        withStore<Unit>(ctx) { store ->
+            val f = openFolder(ctx, store, "DRAFT", true)
+            try {
+                val m = f.getMessageByUID(uid) ?: return@withStore
+                m.setFlag(Flags.Flag.DELETED, true)
+                try { f.expunge(arrayOf<Message>(m)) } catch (e: Exception) { f.expunge() }
+            } finally {
+                try { f.close(false) } catch (e: Exception) { }
+            }
+        }
     }
 
     private fun append(ctx: Context, role: String, msg: MimeMessage, flag: Flags.Flag) {

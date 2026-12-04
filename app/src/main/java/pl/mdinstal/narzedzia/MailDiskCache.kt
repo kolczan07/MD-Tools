@@ -66,6 +66,7 @@ object MailDiskCache {
                         .put("html", m.html ?: JSONObject.NULL).put("text", m.text ?: JSONObject.NULL)
                         .put("attachments", atts).put("unread", m.unread).put("snippet", m.snippet)
                         .put("cc", m.cc).put("replyTo", m.replyTo).put("msgIdHeader", m.msgIdHeader).put("refs", m.refs)
+                        .put("draft", m.draft).put("subject", m.subject)
                 )
             }
             threadFile(ctx, t.id).writeText(
@@ -93,7 +94,8 @@ object MailDiskCache {
                         MailAttachment(a.getString("messageId"), a.getString("attachmentId"), a.getString("name"), a.getString("mime"), a.getLong("size"))
                     },
                     unread = m.getBoolean("unread"), snippet = m.optString("snippet"), cc = m.optString("cc"),
-                    replyTo = m.optString("replyTo"), msgIdHeader = m.optString("msgIdHeader"), refs = m.optString("refs")
+                    replyTo = m.optString("replyTo"), msgIdHeader = m.optString("msgIdHeader"), refs = m.optString("refs"),
+                    draft = m.optBoolean("draft"), subject = m.optString("subject")
                 )
             }
             MailThread(o.getString("id"), o.getString("subject"), msgs) to o.optLong("rowTime", 0L)

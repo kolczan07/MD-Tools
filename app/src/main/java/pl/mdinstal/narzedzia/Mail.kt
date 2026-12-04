@@ -142,7 +142,10 @@ data class MailMessage(
     val cc: String = "",
     val replyTo: String = "",
     val msgIdHeader: String = "",
-    val refs: String = ""
+    val refs: String = "",
+    /** Szkic (Gmail: etykieta DRAFT, IMAP: folder Robocze). */
+    val draft: Boolean = false,
+    val subject: String = ""
 )
 
 data class MailThread(val id: String, val subject: String, val messages: List<MailMessage>)
@@ -353,7 +356,9 @@ object GmailApi {
                     cc = header(payload, "Cc"),
                     replyTo = header(payload, "Reply-To"),
                     msgIdHeader = header(payload, "Message-ID"),
-                    refs = header(payload, "References")
+                    refs = header(payload, "References"),
+                    draft = "DRAFT" in labelsOf(m),
+                    subject = header(payload, "Subject")
                 )
             )
         }
@@ -462,6 +467,25 @@ object GmailApi {
     fun saveDraft(token: String, raw: String, threadId: String?) =
         post(token, "drafts", JSONObject().put("message", JSONObject(rawBody(raw, threadId))).toString())
 
+    /** Usuwa szkic, którego wiadomość ma id [messageId] (po zapisaniu nowej wersji albo po wysłaniu). */
+    fun deleteDraft(token: String, messageId: String) {
+        var page: String? = null
+        do {
+            val u = "$API/drafts".toHttpUrl().newBuilder().addQueryParameter("maxResults", "100")
+            if (page != null) u.addQueryParameter("pageToken", page)
+            val j = JSONObject(exec(token, Request.Builder().url(u.build())))
+            val a = j.optJSONArray("drafts") ?: JSONArray()
+            for (i in 0 until a.length()) {
+                val d = a.getJSONObject(i)
+                if (d.optJSONObject("message")?.optString("id") == messageId) {
+                    exec(token, Request.Builder().url("$API/drafts/${d.getString("id")}").delete())
+                    return
+                }
+            }
+            page = j.optString("nextPageToken").ifEmpty { null }
+        } while (page != null)
+    }
+
     fun trash(token: String, threadId: String) = post(token, "threads/$threadId/trash", "{}")
 
     fun untrash(token: String, threadId: String) = post(token, "threads/$threadId/untrash", "{}")
@@ -539,6 +563,26 @@ private fun replyInit(t: MailThread, myEmail: String, all: Boolean, sig: String)
         to = to, cc = cc, subject = subj, body = "", signature = sig.trim(), quote = quote, threadId = t.id,
         inReplyTo = ref.msgIdHeader,
         references = (ref.refs + " " + ref.msgIdHeader).trim()
+    )
+}
+
+/** Rozkłada tekst szkicu na treść, podpis (po „-- ”) i cytat, tak jak składa je okno pisania. */
+private fun draftInit(t: MailThread, m: MailMessage, atts: List<OutAttachment>): ComposeInit {
+    val plain = m.text ?: m.html?.let { android.text.Html.fromHtml(it, android.text.Html.FROM_HTML_MODE_LEGACY).toString() }.orEmpty()
+    val lines = plain.replace("\r", "").trimEnd().lines()
+    var q = lines.indexOfFirst { it.startsWith(">") }
+    if (q > 0 && lines[q - 1].trimEnd().endsWith(":")) q -= 1
+    val head = if (q >= 0) lines.subList(0, q) else lines
+    val s = head.indexOfLast { it.trimEnd() == "--" }
+    val body = (if (s >= 0) head.subList(0, s) else head).joinToString("\n").trimEnd()
+    val sig = if (s >= 0) head.subList(s + 1, head.size).joinToString("\n").trim() else ""
+    val quote = if (q >= 0) lines.subList(q, lines.size).joinToString("\n") else ""
+    val refs = m.refs.trim()
+    return ComposeInit(
+        to = m.to, cc = m.cc, subject = m.subject.ifBlank { t.subject.takeIf { it != "(bez tematu)" }.orEmpty() },
+        body = body, signature = sig, quote = quote,
+        threadId = t.id, inReplyTo = refs.split(Regex("\\s+")).lastOrNull().orEmpty(), references = refs,
+        draftId = m.id, attachments = atts
     )
 }
 
@@ -935,6 +979,46 @@ fun MailScreen(onBack: () -> Unit, onOpenAccounts: () -> Unit = {}) {
         }
     }
 
+    /** Otwiera szkic w oknie pisania; załączniki są najpierw pobierane, żeby nie zginęły przy zapisie. */
+    fun editDraft(t: MailThread, m: MailMessage) {
+        if (busy) return
+        scope.launch {
+            busy = true
+            try {
+                val atts = m.attachments.mapIndexed { i, a ->
+                    val bytes = api { tk -> MailApi.attachment(ctx, tk, a.messageId, a.attachmentId) }
+                    withContext(Dispatchers.IO) {
+                        val dir = File(ctx.cacheDir, "mail/draft/$i").apply { deleteRecursively(); mkdirs() }
+                        val f = File(dir, a.name.replace('/', '_'))
+                        f.writeBytes(bytes)
+                        val uri = androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", f)
+                        OutAttachment(uri, a.name, a.mime, bytes.size.toLong())
+                    }
+                }
+                compose = draftInit(t, m, atts)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                status = "Nie udało się otworzyć szkicu: " + (e.message ?: e.javaClass.simpleName)
+                thread = null
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    /** Kasuje poprzednią wersję szkicu. Błąd tylko zgłaszamy: nowa wersja jest już zapisana albo wysłana. */
+    suspend fun dropOldDraft(init: ComposeInit) {
+        val id = init.draftId ?: return
+        try {
+            api { tk -> MailApi.deleteDraft(ctx, tk, init.threadId.orEmpty(), id) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            status = "Nie udało się usunąć starej wersji szkicu: " + (e.message ?: e.javaClass.simpleName)
+        }
+    }
+
     val comp = compose
     if (comp != null) {
         MailComposeScreen(
@@ -942,6 +1026,7 @@ fun MailScreen(onBack: () -> Unit, onOpenAccounts: () -> Unit = {}) {
             contacts = contacts,
             onSend = { d ->
                 api { t -> MailApi.send(ctx, t, buildRaw(ctx, d), d.threadId) }
+                dropOldDraft(comp)
                 // Adresaci wysłanej wiadomości trafiają od razu do podpowiedzi.
                 val add = (splitAddrs(d.to.replace(";", ",")) + splitAddrs(d.cc.replace(";", ",")))
                     .map { senderEmail(it) }.filter { it.contains("@") }
@@ -952,10 +1037,16 @@ fun MailScreen(onBack: () -> Unit, onOpenAccounts: () -> Unit = {}) {
                     contacts = Prefs.mailContacts(ctx)
                 }
             },
-            onSaveDraft = { d -> api { t -> MailApi.saveDraft(ctx, t, buildRaw(ctx, d), d.threadId) } },
+            onSaveDraft = { d ->
+                api { t -> MailApi.saveDraft(ctx, t, buildRaw(ctx, d), d.threadId) }
+                dropOldDraft(comp)
+            },
             onClose = { sent ->
                 compose = null
-                if (sent) {
+                if (comp.draftId != null) {
+                    thread = null
+                    load(false)
+                } else if (sent) {
                     thread?.let { openThread(it.id) }
                     if (folder == "SENT") load(false)
                 } else if (folder == "DRAFT") load(false)
@@ -980,6 +1071,7 @@ fun MailScreen(onBack: () -> Unit, onOpenAccounts: () -> Unit = {}) {
             myEmail = Prefs.mailAccount(ctx),
             trusted = trusted,
             onReply = { all -> compose = replyInit(cur, Prefs.mailAccount(ctx), all, Prefs.mailSignature(ctx)) },
+            onEditDraft = { m -> editDraft(cur, m) },
             onTrust = { addr ->
                 if (addr.isNotEmpty() && addr !in trusted) {
                     trusted.add(addr)
@@ -1389,6 +1481,7 @@ private fun MailThreadView(
     myEmail: String,
     trusted: List<String>,
     onReply: (Boolean) -> Unit,
+    onEditDraft: (MailMessage) -> Unit,
     onTrust: (String) -> Unit,
     fetchAttachment: suspend (MailAttachment) -> ByteArray,
     onOpenPdf: (String, File) -> Unit,
@@ -1498,6 +1591,9 @@ private fun MailThreadView(
                                 TextButton(onClick = { images[m.id] = true }) { Text("Pokaż obrazy") }
                                 if (!own) TextButton(onClick = { onTrust(senderEmail(m.from)) }) { Text("Ufaj nadawcy") }
                             }
+                        }
+                        if (folder == "DRAFT" && (m.draft || m.id.startsWith("DRAFT|"))) {
+                            Button(onClick = { onEditDraft(m) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Edytuj szkic") }
                         }
                         m.attachments.forEach { a ->
                             val key = a.messageId + a.attachmentId
