@@ -123,6 +123,9 @@ fun StreamTestScreen(ip: String, model: String, onBack: () -> Unit) {
         var lastBytes = 0L
         var totalBytes = 0L
         var stalls = 0
+        var lastShown = 0
+        var firstShown = 0
+        var firstAt = 0L
         while (true) {
             delay(1000)
             val s = media?.stats ?: continue
@@ -133,12 +136,19 @@ fun StreamTestScreen(ip: String, model: String, onBack: () -> Unit) {
             totalBytes += delta
             val mbit = delta * 8.0 / maxOf(1L, now - lastAt) / 1000.0
             val avg = totalBytes * 8.0 / maxOf(1L, now - begin) / 1000.0
+            val shown = s.displayedPictures
+            val fps = maxOf(0, shown - lastShown) * 1000.0 / maxOf(1L, now - lastAt)
+            // średnia od pierwszego obrazu, żeby czas łączenia jej nie zaniżał
+            if (firstAt == 0L && shown > 0) { firstAt = now; firstShown = shown }
+            val avgFps = if (firstAt == 0L || now == firstAt) 0.0 else (shown - firstShown) * 1000.0 / (now - firstAt)
+            lastShown = shown
             lastBytes = bytes
             lastAt = now
             val pl = Locale("pl", "PL")
             report = "Czas: ${(now - begin) / 1000} s\n" +
                 "Przepływność: " + String.format(pl, "%.2f", mbit) + " Mbit/s (śr. " + String.format(pl, "%.2f", avg) + ")\n" +
-                "Klatki wyświetlone: ${s.displayedPictures}\n" +
+                "Wyświetlane FPS: " + String.format(pl, "%.1f", fps) + " (śr. " + String.format(pl, "%.1f", avgFps) + ")\n" +
+                "Klatki wyświetlone: $shown\n" +
                 "Klatki zgubione: ${s.lostPictures}\n" +
                 "Uszkodzone pakiety: ${s.demuxCorrupted}   Nieciągłości: ${s.demuxDiscontinuity}\n" +
                 "Sekundy bez danych: $stalls" +
@@ -202,7 +212,7 @@ fun StreamTestScreen(ip: String, model: String, onBack: () -> Unit) {
                     ctx.startActivity(Intent.createChooser(send, "Udostępnij wynik"))
                 }, modifier = Modifier.fillMaxWidth()) { Text("Udostępnij wynik") }
             }
-            SubText("Liczniki podglądu nie pokazują pakietów zgubionych po UDP. Do tego służy „Zmierz straty pakietów”: pobiera strumień bez wyświetlania obrazu i liczy braki na drodze kamera–telefon.")
+            SubText("Płynność oceniaj po wyświetlanych FPS (porównaj z ustawieniem kamery); „Klatki zgubione” przy niektórych urządzeniach zawyżają braki. Liczniki podglądu nie pokazują pakietów zgubionych po UDP. Do tego służy „Zmierz straty pakietów”: pobiera strumień bez wyświetlania obrazu i liczy braki na drodze kamera–telefon.")
         }
     }
 }
