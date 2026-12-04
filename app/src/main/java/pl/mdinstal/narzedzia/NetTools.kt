@@ -49,8 +49,8 @@ import kotlinx.coroutines.withContext
 // Korzystamy z systemowego /system/bin/ping (ICMP bez roota). Android nie ma traceroute,
 // więc trasę wyznaczamy kolejnymi pingami z rosnącym TTL. Tylko IPv4.
 
-private val TIME_RE = Regex("time[=<]\\s*([0-9.]+)\\s*ms")
-private val HOP_RE = Regex("From (?:\\S+ \\()?([0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+)")
+internal val TIME_RE = Regex("time[=<]\\s*([0-9.]+)\\s*ms")
+internal val HOP_RE = Regex("From (?:\\S+ \\()?([0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+)")
 
 private fun runPing(vararg args: String): String {
     val p = ProcessBuilder(listOf("/system/bin/ping", "-n") + args).redirectErrorStream(true).start()

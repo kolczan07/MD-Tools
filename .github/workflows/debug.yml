@@ -21,6 +21,8 @@ jobs:
           gradle-version: 8.10.2
       - name: Decode keystore
         run: echo "${{ secrets.KEYSTORE_B64 }}" | base64 -d > "$RUNNER_TEMP/release.jks"
+      - name: Unit tests
+        run: gradle testDebugUnitTest --no-daemon
       - name: Build debug APK
         env:
           KEYSTORE_FILE: ${{ runner.temp }}/release.jks
@@ -52,3 +54,20 @@ jobs:
             --title "Debug build" \
             --notes "Automatyczny build debug z commita ${GITHUB_SHA::7}" \
             --target "$GITHUB_SHA"
+      # Próbny build release (z R8): wykrywa błędy zmniejszania, a APK można przetestować przed tagiem.
+      - name: Build release APK (R8 check)
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          TAG=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || echo v0.0)
+          gradle assembleRelease --no-daemon \
+            -PversionName="${TAG#v}-r8test" \
+            -PversionCode=$(( $(date +%s) / 60 ))
+          ls -l app/build/outputs/apk/release/ app/build/outputs/apk/debug/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: md-tools-release-r8-test
+          path: app/build/outputs/apk/release/*.apk

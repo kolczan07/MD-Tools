@@ -289,6 +289,16 @@ object Prefs {
     fun setMailFast(c: Context, v: Boolean) { sp(c).edit().putBoolean("mail_fast", v).apply() }
 
     /** Ostatnio znana liczba nieprzeczytanych wątków w Odebranych (plakietka na kafelku Poczta). */
+    /** Konto IMAP („serwer|login”), którego hasło serwer odrzucił: w tle nie próbujemy ponownie (ryzyko blokady). */
+    fun mailBlockedKey(c: Context): String = sp(c).getString("mail_blocked", "") ?: ""
+    fun setMailBlockedKey(c: Context, v: String) { sp(c).edit().putString("mail_blocked", v).apply() }
+    fun mailLoginBlocked(c: Context): Boolean =
+        mailKind(c) == "imap" && mailBlockedKey(c) == mailImapHost(c) + "|" + mailLogin(c)
+
+    /** Odcisk palca przed wejściem do Poczty. */
+    fun mailLock(c: Context): Boolean = sp(c).getBoolean("mail_lock", false)
+    fun setMailLock(c: Context, v: Boolean) { sp(c).edit().putBoolean("mail_lock", v).apply() }
+
     fun mailUnread(c: Context): Int = sp(c).getInt("mail_unread", 0)
     fun setMailUnread(c: Context, v: Int) { sp(c).edit().putInt("mail_unread", v).apply(); Widgets.updateMail(c) }
 

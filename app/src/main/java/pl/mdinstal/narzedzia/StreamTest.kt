@@ -1,0 +1,183 @@
+package pl.mdinstal.narzedzia
+
+import android.content.Intent
+import android.net.Uri
+import android.os.SystemClock
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import java.util.Locale
+import kotlinx.coroutines.delay
+import org.videolan.libvlc.LibVLC
+import org.videolan.libvlc.Media
+import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.util.VLCVideoLayout
+
+/**
+ * Test strumienia RTSP jednej kamery: przepływność, zgubione i uszkodzone klatki, przestoje (liczniki LibVLC).
+ * Jedna próba logowania na każde „Start” — po błędzie nie ponawiamy, żeby nie zablokować kamery.
+ */
+@Composable
+fun StreamTestScreen(ip: String, model: String, onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val view = LocalView.current
+    val cs = MaterialTheme.colorScheme
+    val creds = remember { Prefs.camCreds(ctx) }
+    val maxCh = remember { nvrChannels(model) }
+    var channel by remember { mutableIntStateOf(1) }
+    var main by remember { mutableStateOf(true) }
+    var udp by remember { mutableStateOf(true) }
+    var running by remember { mutableStateOf(false) }
+    var report by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+
+    val vlc = remember { LibVLC(ctx.applicationContext, arrayListOf("--network-caching=300")) }
+    val player = remember { MediaPlayer(vlc) }
+    var media by remember { mutableStateOf<Media?>(null) }
+
+    DisposableEffect(Unit) {
+        player.setEventListener { e ->
+            if (e.type == MediaPlayer.Event.EncounteredError) {
+                error = "Nie udało się odtworzyć strumienia (login, hasło, kodek albo transport). Nie ponawiam automatycznie."
+                running = false
+            } else if (e.type == MediaPlayer.Event.EndReached) {
+                error = "Kamera zakończyła strumień."
+                running = false
+            }
+        }
+        onDispose {
+            player.setEventListener(null)
+            try { player.stop() } catch (e: Exception) { }
+            try { player.detachViews() } catch (e: Exception) { }
+            player.release()
+            media?.release()
+            vlc.release()
+        }
+    }
+
+    DisposableEffect(running) {
+        view.keepScreenOn = running
+        onDispose { view.keepScreenOn = false }
+    }
+
+    fun start() {
+        val c = creds ?: return
+        error = ""
+        report = ""
+        player.stop()
+        media?.release()
+        val path = "Streaming/Channels/$channel" + (if (main) "01" else "02")
+        val m = Media(vlc, Uri.parse("rtsp://$ip:554/$path"))
+        m.addOption(":rtsp-user=${c.first}")
+        m.addOption(":rtsp-pwd=${c.second}")
+        if (!udp) m.addOption(":rtsp-tcp")
+        m.addOption(":network-caching=300")
+        m.setHWDecoderEnabled(true, false)
+        player.media = m
+        media = m
+        player.play()
+        running = true
+    }
+
+    // Odczyt liczników co sekundę.
+    LaunchedEffect(running) {
+        if (!running) {
+            player.stop()
+            return@LaunchedEffect
+        }
+        val begin = SystemClock.elapsedRealtime()
+        var lastAt = begin
+        var lastBytes = 0L
+        var totalBytes = 0L
+        var stalls = 0
+        while (true) {
+            delay(1000)
+            val s = media?.stats ?: continue
+            val now = SystemClock.elapsedRealtime()
+            val bytes = s.demuxReadBytes.toLong()
+            val delta = maxOf(0L, bytes - lastBytes)
+            if (delta == 0L && totalBytes > 0) stalls++
+            totalBytes += delta
+            val mbit = delta * 8.0 / maxOf(1L, now - lastAt) / 1000.0
+            val avg = totalBytes * 8.0 / maxOf(1L, now - begin) / 1000.0
+            lastBytes = bytes
+            lastAt = now
+            val pl = Locale("pl", "PL")
+            report = "Czas: ${(now - begin) / 1000} s\n" +
+                "Przepływność: " + String.format(pl, "%.2f", mbit) + " Mbit/s (śr. " + String.format(pl, "%.2f", avg) + ")\n" +
+                "Klatki wyświetlone: ${s.displayedPictures}\n" +
+                "Klatki zgubione: ${s.lostPictures}\n" +
+                "Uszkodzone pakiety: ${s.demuxCorrupted}   Nieciągłości: ${s.demuxDiscontinuity}\n" +
+                "Sekundy bez danych: $stalls" +
+                if (totalBytes == 0L && now - begin > 8000) "\nBrak danych — przy UDP spróbuj TCP." else ""
+        }
+    }
+
+    AppScaffold("Test obrazu", onBack) { pad ->
+        Column(
+            Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("$ip  $model", fontWeight = FontWeight.Bold, color = cs.onBackground)
+            AndroidView(
+                factory = { VLCVideoLayout(it).also { v -> player.attachViews(v, null, false, false) } },
+                modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = main, enabled = !running, onClick = { main = true }, label = { Text("Główny") })
+                FilterChip(selected = !main, enabled = !running, onClick = { main = false }, label = { Text("Pomocniczy") })
+                FilterChip(selected = udp, enabled = !running, onClick = { udp = true }, label = { Text("UDP") })
+                FilterChip(selected = !udp, enabled = !running, onClick = { udp = false }, label = { Text("TCP") })
+            }
+            if (maxCh > 1) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(enabled = !running && channel > 1, onClick = { channel-- }) { Text("−") }
+                    Text("Kanał $channel z $maxCh", color = cs.onSurface)
+                    OutlinedButton(enabled = !running && channel < maxCh, onClick = { channel++ }) { Text("+") }
+                }
+            }
+            if (creds == null) SubText("Najpierw zapisz login i hasło: Ustawienia → Konta i integracje → Kamery.")
+            Button(enabled = creds != null, onClick = { if (running) running = false else start() }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (running) "Stop" else "Start")
+            }
+            if (error.isNotEmpty()) Text(error, fontSize = 13.sp, color = cs.error)
+            if (report.isNotEmpty()) {
+                AppCard(Modifier.fillMaxWidth()) { Text(report, Modifier.padding(16.dp), color = cs.onSurface) }
+                if (!running) OutlinedButton(onClick = {
+                    val head = "Test obrazu $ip $model, strumień " + (if (main) "główny" else "pomocniczy") + ", " + (if (udp) "UDP" else "TCP") + "\n"
+                    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, head + report)
+                    ctx.startActivity(Intent.createChooser(send, "Udostępnij wynik"))
+                }, modifier = Modifier.fillMaxWidth()) { Text("Udostępnij wynik") }
+            }
+            SubText("Liczniki dotyczą drogi telefon–kamera. Przy UDP straty sieci widać jako uszkodzenia i nieciągłości, przy TCP raczej jako przestoje.")
+        }
+    }
+}

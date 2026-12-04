@@ -82,7 +82,7 @@ object AutoSync {
 
     /** Pobiera listę Odebranych (zostaje w pamięci podręcznej), licznik nieprzeczytanych i treść najnowszych wątków IMAP. */
     private suspend fun syncMail(app: Context): Boolean = withContext(Dispatchers.IO) {
-        if (!Prefs.mailConfigured(app)) return@withContext false
+        if (!Prefs.mailConfigured(app) || Prefs.mailLoginBlocked(app)) return@withContext false
         val token = if (MailApi.isImap(app)) {
             "imap"
         } else {

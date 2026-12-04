@@ -80,7 +80,7 @@ fun HomeScreen(onOpen: (Screen) -> Unit, onOpenPumps: () -> Unit = {}) {
         if (account.isBlank()) return@LaunchedEffect
         try {
             if (MailApi.isImap(homeCtx)) {
-                if (!Prefs.mailConfigured(homeCtx)) return@LaunchedEffect
+                if (!Prefs.mailConfigured(homeCtx) || Prefs.mailLoginBlocked(homeCtx)) return@LaunchedEffect
                 val n = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ImapApi.inboxUnread(homeCtx) }
                 Prefs.setMailUnread(homeCtx, n)
                 mailUnread = n

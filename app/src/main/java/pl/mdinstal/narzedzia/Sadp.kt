@@ -270,7 +270,7 @@ private fun ipKey(ip: String): Long = try {
 } catch (e: Exception) { 0L }
 
 /** Liczba kanałów rejestratora z nazwy modelu (np. DS-7608NXI → 8). Kamery i nieznane modele: 1. */
-private fun nvrChannels(model: String): Int =
+internal fun nvrChannels(model: String): Int =
     Regex("""^i?DS-[789]\d(\d{2})""", RegexOption.IGNORE_CASE).find(model.trim())?.groupValues?.get(1)?.toIntOrNull()
         ?.takeIf { it in 1..64 } ?: 1
 

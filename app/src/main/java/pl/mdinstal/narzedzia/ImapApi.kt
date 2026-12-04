@@ -182,7 +182,17 @@ object ImapApi {
     private fun <T> withStore(ctx: Context, block: (Store) -> T): T = guard {
         val cfg = ImapCfg.active(ctx)
         try {
-            block(acquireStore(cfg))
+            val result = block(acquireStore(cfg))
+            if (Prefs.mailBlockedKey(ctx).isNotEmpty()) Prefs.setMailBlockedKey(ctx, "")
+            result
+        } catch (e: AuthenticationFailedException) {
+            dropStore()
+            val key = cfg.imapHost + "|" + cfg.login
+            if (Prefs.mailBlockedKey(ctx) != key) {
+                Prefs.setMailBlockedKey(ctx, key)
+                MailNotify.postLoginFailed(ctx)
+            }
+            throw e
         } catch (e: Exception) {
             // Połączenie mogło wygasnąć po stronie serwera — jedna próba na świeżym.
             if (e is javax.mail.StoreClosedException || e is javax.mail.FolderClosedException ||

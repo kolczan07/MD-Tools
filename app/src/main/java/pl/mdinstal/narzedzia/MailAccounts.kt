@@ -156,6 +156,8 @@ object MailAccounts {
     /** Zapisuje konto IMAP (nowe albo zmienione) razem z hasłem; nowe i aktywne edytowane od razu staje się aktywne. */
     fun saveImap(ctx: Context, a: MailAcct, password: String): Boolean {
         if (!Prefs.setMailSavedPassword(ctx, a.id, password)) return false
+        // Nowe dane konta: znów wolno próbować w tle.
+        Prefs.setMailBlockedKey(ctx, "")
         val list = all(ctx).toMutableList()
         val idx = list.indexOfFirst { it.id == a.id }
         val wasActive = idx >= 0 && isActive(ctx, list[idx])

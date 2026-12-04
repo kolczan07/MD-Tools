@@ -2,6 +2,7 @@ package pl.mdinstal.narzedzia
 
 import android.content.Intent
 import android.os.SystemClock
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,6 +17,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -73,6 +75,8 @@ fun CamTestScreen(onBack: () -> Unit) {
     var scanning by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     val running = job != null
+
+    var streamIp by remember { mutableStateOf<String?>(null) }
 
     fun scan() {
         if (scanning) return
@@ -145,6 +149,12 @@ fun CamTestScreen(onBack: () -> Unit) {
         }
     }
 
+    streamIp?.let { ip ->
+        BackHandler { streamIp = null }
+        StreamTestScreen(ip, cams[ip].orEmpty(), onBack = { streamIp = null })
+        return
+    }
+
     AppScaffold("Test kamer", onBack) { pad ->
         Column(
             Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(16.dp),
@@ -193,6 +203,7 @@ fun CamTestScreen(onBack: () -> Unit) {
                             Text(ip, fontWeight = FontWeight.Bold, color = cs.onSurface)
                             SubText(cams[ip].orEmpty())
                             if (r != null) Text(r.text, fontSize = 13.sp, color = if (r.lost) cs.error else cs.onSurface)
+                            if (!running) TextButton(onClick = { streamIp = ip }) { Text("Test obrazu (RTSP)") }
                         }
                     }
                 }

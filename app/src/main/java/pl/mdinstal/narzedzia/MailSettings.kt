@@ -32,6 +32,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.fragment.app.FragmentActivity
 
 /** Ustawienia poczty: podpis i powiadomienia o nowych wiadomościach. */
 @Composable
@@ -42,6 +43,7 @@ fun MailSettingsScreen(onBack: () -> Unit, onOpenAccounts: () -> Unit = {}) {
     var notify by remember { mutableStateOf(Prefs.mailNotify(ctx)) }
     var fast by remember { mutableStateOf(Prefs.mailFast(ctx)) }
     var status by remember { mutableStateOf("") }
+    var lock by remember { mutableStateOf(Prefs.mailLock(ctx)) }
     val trusted = remember { mutableStateListOf<String>().apply { addAll(Prefs.trustedSenders(ctx)) } }
 
     fun enable() {
@@ -118,6 +120,24 @@ fun MailSettingsScreen(onBack: () -> Unit, onOpenAccounts: () -> Unit = {}) {
                             }
                         )
                     }
+                }
+            }
+
+            SectionTitle("Zabezpieczenie")
+            AppCard(Modifier.fillMaxWidth()) {
+                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Odcisk palca przed Pocztą", fontWeight = FontWeight.Bold, color = cs.onSurface)
+                        SubText("Także po minucie poza aplikacją. Powiadomienia nadal pokazują nadawcę i temat.")
+                    }
+                    Switch(
+                        checked = lock,
+                        onCheckedChange = { on ->
+                            authenticate(ctx as FragmentActivity, "Poczta", "Potwierdź zmianę") { ok ->
+                                if (ok) { Prefs.setMailLock(ctx, on); lock = on }
+                            }
+                        }
+                    )
                 }
             }
 

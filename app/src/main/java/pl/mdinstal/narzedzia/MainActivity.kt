@@ -53,14 +53,20 @@ class MainActivity : FragmentActivity() {
         super.onStart()
         // Przy każdym wejściu do aplikacji: upewnij się, że usługa działa, i od razu sprawdź pocztę (z limitem raz na minutę).
         if (Prefs.mailNotify(this)) MailFast.ensure(this)
+        MailLock.onStart()
         // Logowanie do Iglu, dane Asaj i poczta w tle.
         AutoSync.start(this)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        MailLock.onStop()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.KITKAT) {
-        WebView.setWebContentsDebuggingEnabled(true)
+        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
         }
         enableEdgeToEdge()
         themeMode = Prefs.theme(this)
@@ -107,7 +113,7 @@ fun App(openMail: Boolean, onMailOpened: () -> Unit, openTarget: String?, onTarg
     var pendingSerial by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
         // Z powiadomienia o poczcie nie robimy pełnej animacji, żeby nie opóźniać otwarcia skrzynki.
-        delay(if (openMail || openTarget != null) 300L else 1600L)
+        delay(if (openMail || openTarget != null) 300L else 800L)
         splash = false
         // Automatyczne sprawdzenie wydań, najwyżej raz na 6 godzin.
         val now = System.currentTimeMillis()
@@ -121,6 +127,9 @@ fun App(openMail: Boolean, onMailOpened: () -> Unit, openTarget: String?, onTarg
     }
 
     fun go(s: Screen) { stack.add(s) }
+    // Po wyjściu z Poczty kolejne wejście znów wymaga odcisku.
+    val inMail = Screen.Mail in stack
+    LaunchedEffect(inMail) { if (!inMail) MailLock.lock() }
     // Wejście do Iglutech (kafelek i widżet) chroni odcisk palca; samo logowanie dzieje się wcześniej w tle.
     fun openPumps() {
         authenticate(ctx as FragmentActivity, "Iglutech", "Potwierdź tożsamość") { ok ->
@@ -210,7 +219,11 @@ fun App(openMail: Boolean, onMailOpened: () -> Unit, openTarget: String?, onTarg
                 Screen.Lan -> LanScreen(onBack = { back() })
                 Screen.Ping -> PingScreen(onBack = { back() })
                 Screen.CamTest -> CamTestScreen(onBack = { back() })
-                Screen.Mail -> MailScreen(onBack = { back() }, onOpenAccounts = { go(Screen.MailAccounts) })
+                Screen.Mail -> Box(Modifier.fillMaxSize()) {
+                    MailScreen(onBack = { back() }, onOpenAccounts = { go(Screen.MailAccounts) })
+                    // Nakładka, a nie zamiana ekranu: pisana wiadomość nie ginie po zablokowaniu.
+                    if (Prefs.mailLock(ctx) && !MailLock.unlocked) MailLockOverlay(onBack = { back() })
+                }
                 Screen.MailSettings -> MailSettingsScreen(onBack = { back() }, onOpenAccounts = { go(Screen.MailAccounts) })
                 Screen.MailAccounts -> MailAccountsScreen(
                     onBack = { back() },

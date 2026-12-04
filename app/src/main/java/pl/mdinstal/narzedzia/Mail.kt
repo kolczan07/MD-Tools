@@ -114,402 +114,6 @@ import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-// ───────────────────────────── MODEL ─────────────────────────────
-
-data class MailRow(
-    val id: String,
-    val who: String,
-    val subject: String,
-    val snippet: String,
-    val time: Long,
-    val unread: Boolean,
-    val count: Int,
-    val hasAtt: Boolean = false
-)
-
-data class MailAttachment(val messageId: String, val attachmentId: String, val name: String, val mime: String, val size: Long)
-
-data class MailMessage(
-    val id: String,
-    val from: String,
-    val to: String,
-    val time: Long,
-    val html: String?,
-    val text: String?,
-    val attachments: List<MailAttachment>,
-    val unread: Boolean,
-    val snippet: String,
-    val cc: String = "",
-    val replyTo: String = "",
-    val msgIdHeader: String = "",
-    val refs: String = "",
-    /** Szkic (Gmail: etykieta DRAFT, IMAP: folder Robocze). */
-    val draft: Boolean = false,
-    val subject: String = ""
-)
-
-data class MailThread(val id: String, val subject: String, val messages: List<MailMessage>)
-
-class MailNew(val row: MailRow, val fromEmail: String)
-
-/** Token Gmail wygasł (HTTP 401) — trzeba poprosić Google o nowy. */
-class MailUnauthorized : IOException("Token Gmail wygasł")
-
-// ───────────────────────────── GMAIL API ─────────────────────────────
-
-private suspend fun <T> com.google.android.gms.tasks.Task<T>.awaitMail(): T = suspendCancellableCoroutine { cont ->
-    addOnSuccessListener { cont.resume(it) }
-    addOnFailureListener { cont.resumeWithException(it) }
-}
-
-object GmailApi {
-    /** Pełny dostęp do Gmaila: tylko on pozwala trwale usuwać wiadomości (opróżnianie kosza). Obejmuje też gmail.modify. */
-    const val SCOPE = "https://mail.google.com/"
-    private const val API = "https://gmail.googleapis.com/gmail/v1/users/me"
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-        .writeTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
-        .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
-        .build()
-    private val json = "application/json".toMediaType()
-
-    /** Prosi Google o token do Gmaila. Przy pierwszym razie zwraca ekran zgody (NeedsUi). */
-    suspend fun authorize(ctx: Context, account: String?): DriveAuth {
-        val b = AuthorizationRequest.builder().setRequestedScopes(listOf(Scope(SCOPE)))
-        if (!account.isNullOrBlank()) b.setAccount(Account(account, "com.google"))
-        val r = Identity.getAuthorizationClient(ctx).authorize(b.build()).awaitMail()
-        val pi: PendingIntent? = r.pendingIntent
-        return if (r.hasResolution() && pi != null) {
-            DriveAuth.NeedsUi(pi)
-        } else {
-            val t = r.accessToken ?: throw IOException("Google nie zwrócił tokenu dostępu.")
-            DriveAuth.Token(t, r.toGoogleSignInAccount()?.email)
-        }
-    }
-
-    private fun errText(body: String): String = try {
-        JSONObject(body).optJSONObject("error")?.optString("message").orEmpty()
-    } catch (e: Exception) {
-        ""
-    }
-
-    private fun exec(token: String, b: Request.Builder): String {
-        http.newCall(b.header("Authorization", "Bearer $token").build()).execute().use { r ->
-            val body = r.body?.string() ?: ""
-            if (r.code == 401) throw MailUnauthorized()
-            if (!r.isSuccessful) throw IOException("Gmail (HTTP ${r.code}) ${errText(body)}".trim())
-            return body
-        }
-    }
-
-    fun listThreads(token: String, label: String, pageToken: String?, query: String = ""): Pair<List<String>, String?> {
-        val u = "$API/threads".toHttpUrl().newBuilder()
-            .addQueryParameter("maxResults", "20")
-            .addQueryParameter("labelIds", label)
-        if (query.isNotBlank()) u.addQueryParameter("q", query)
-        if (label == "TRASH") u.addQueryParameter("includeSpamTrash", "true")
-        if (!pageToken.isNullOrEmpty()) u.addQueryParameter("pageToken", pageToken)
-        val j = JSONObject(exec(token, Request.Builder().url(u.build())))
-        val arr = j.optJSONArray("threads") ?: JSONArray()
-        val ids = (0 until arr.length()).map { arr.getJSONObject(it).getString("id") }
-        return ids to j.optString("nextPageToken").ifEmpty { null }
-    }
-
-    /** Nagłówki zapisane surowym UTF-8 (np. nazwa kontaktu w „To”) Gmail oddaje jako Windows-1252 („MaÅ‚gorzata”) — naprawiamy. */
-    private fun fixMojibake(s: String): String {
-        if (s.none { it == 'Å' || it == 'Ä' || it == 'Ã' }) return s
-        return try {
-            val fixed = String(s.toByteArray(charset("windows-1252")), Charsets.UTF_8)
-            if (fixed.contains('\uFFFD')) s else fixed
-        } catch (e: Exception) {
-            s
-        }
-    }
-
-    private fun header(payload: JSONObject?, name: String): String {
-        val hs = payload?.optJSONArray("headers") ?: return ""
-        for (i in 0 until hs.length()) {
-            val h = hs.getJSONObject(i)
-            if (h.optString("name").equals(name, ignoreCase = true)) return fixMojibake(h.optString("value"))
-        }
-        return ""
-    }
-
-    private fun labelsOf(m: JSONObject): Set<String> {
-        val a = m.optJSONArray("labelIds") ?: return emptySet()
-        return (0 until a.length()).map { a.getString(it) }.toSet()
-    }
-
-    /** Skrót wątku do listy (nagłówki From/To/Subject, bez treści). */
-    fun threadRow(token: String, id: String, label: String): MailRow {
-        val u = "$API/threads/$id".toHttpUrl().newBuilder()
-            .addQueryParameter("format", "metadata")
-            .addQueryParameter("metadataHeaders", "From")
-            .addQueryParameter("metadataHeaders", "To")
-            .addQueryParameter("metadataHeaders", "Subject")
-            .build()
-        val j = JSONObject(exec(token, Request.Builder().url(u)))
-        val ms = j.optJSONArray("messages") ?: JSONArray()
-        if (ms.length() == 0) return MailRow(id, "", "(pusty wątek)", "", 0L, false, 0)
-        val first = ms.getJSONObject(0)
-        val last = ms.getJSONObject(ms.length() - 1)
-        val outgoing = label == "SENT" || label == "DRAFT"
-        val who = senderName(header(last.optJSONObject("payload"), if (outgoing) "To" else "From"))
-        val subject = header(first.optJSONObject("payload"), "Subject").ifBlank { "(bez tematu)" }
-        val unread = (0 until ms.length()).any { "UNREAD" in labelsOf(ms.getJSONObject(it)) }
-        // W formacie metadata nie ma części, ale typ główny multipart/mixed oznacza załączniki.
-        val hasAtt = (0 until ms.length()).any {
-            ms.getJSONObject(it).optJSONObject("payload")?.optString("mimeType").orEmpty().startsWith("multipart/mixed")
-        }
-        return MailRow(
-            id = id,
-            who = who,
-            subject = subject,
-            snippet = unescapeHtml(last.optString("snippet")),
-            time = last.optString("internalDate").toLongOrNull() ?: 0L,
-            unread = unread,
-            count = ms.length(),
-            hasAtt = hasAtt
-        )
-    }
-
-    suspend fun rows(token: String, ids: List<String>, label: String): List<MailRow> = coroutineScope {
-        val sem = Semaphore(6)
-        ids.map { id -> async(Dispatchers.IO) { sem.withPermit { threadRow(token, id, label) } } }.awaitAll()
-    }
-
-    private class Parsed {
-        var html: String? = null
-        var text: String? = null
-        val atts = ArrayList<MailAttachment>()
-        val inline = HashMap<String, InlineImg>()
-    }
-
-    private class InlineImg(val attId: String, val mime: String, val size: Long)
-
-    private fun decode(data: String, contentType: String): String {
-        val bytes = Base64.decode(data, Base64.URL_SAFE)
-        val utf = String(bytes, Charsets.UTF_8)
-        if (!utf.contains('�')) return utf
-        // Część wiadomości nie jest w UTF-8 (np. ISO-8859-2) — bierzemy kodowanie z nagłówka części.
-        val cs = Regex("charset=\"?([\\w\\-]+)\"?", RegexOption.IGNORE_CASE).find(contentType)?.groupValues?.get(1)
-        return try {
-            if (cs != null) String(bytes, charset(cs)) else utf
-        } catch (e: Exception) {
-            utf
-        }
-    }
-
-    private fun walk(p: JSONObject, msgId: String, out: Parsed) {
-        val mime = p.optString("mimeType")
-        val body = p.optJSONObject("body")
-        val filename = p.optString("filename")
-        val attId = body?.optString("attachmentId").orEmpty()
-        val cid = header(p, "Content-ID").trim().removePrefix("<").removeSuffix(">")
-        if (cid.isNotEmpty() && attId.isNotEmpty() && mime.startsWith("image/", ignoreCase = true)) {
-            out.inline[cid] = InlineImg(attId, mime, body?.optLong("size") ?: 0L)
-        }
-        if (filename.isNotEmpty() && attId.isNotEmpty()) {
-            out.atts.add(MailAttachment(msgId, attId, filename, mime, body?.optLong("size") ?: 0L))
-        } else if (body != null && body.has("data")) {
-            val ct = header(p, "Content-Type")
-            if (mime == "text/html" && out.html == null) out.html = decode(body.getString("data"), ct)
-            else if (mime == "text/plain" && out.text == null) out.text = decode(body.getString("data"), ct)
-        }
-        val parts = p.optJSONArray("parts")
-        if (parts != null) for (i in 0 until parts.length()) walk(parts.getJSONObject(i), msgId, out)
-    }
-
-    fun getThread(token: String, id: String): MailThread {
-        val u = "$API/threads/$id".toHttpUrl().newBuilder().addQueryParameter("format", "full").build()
-        val j = JSONObject(exec(token, Request.Builder().url(u)))
-        val ms = j.optJSONArray("messages") ?: JSONArray()
-        val list = ArrayList<MailMessage>()
-        for (i in 0 until ms.length()) {
-            val m = ms.getJSONObject(i)
-            val payload = m.optJSONObject("payload")
-            val parsed = Parsed()
-            if (payload != null) walk(payload, m.getString("id"), parsed)
-            var htmlOut = parsed.html
-            val usedAtt = HashSet<String>()
-            if (htmlOut != null && parsed.inline.isNotEmpty() && htmlOut.contains("cid:", ignoreCase = true)) {
-                for ((cid, img) in parsed.inline) {
-                    if (!htmlOut!!.contains("cid:$cid", ignoreCase = true)) continue
-                    usedAtt.add(img.attId)
-                    if (img.size > 800_000L) continue
-                    val bytes = try { attachment(token, m.getString("id"), img.attId) } catch (e: Exception) { continue }
-                    val uri = "data:${img.mime};base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
-                    htmlOut = htmlOut.replace("cid:$cid", uri, ignoreCase = true)
-                }
-            }
-            list.add(
-                MailMessage(
-                    id = m.getString("id"),
-                    from = header(payload, "From"),
-                    to = header(payload, "To"),
-                    time = m.optString("internalDate").toLongOrNull() ?: 0L,
-                    html = htmlOut,
-                    text = parsed.text,
-                    attachments = parsed.atts.filterNot { it.attachmentId in usedAtt },
-                    unread = "UNREAD" in labelsOf(m),
-                    snippet = unescapeHtml(m.optString("snippet")),
-                    cc = header(payload, "Cc"),
-                    replyTo = header(payload, "Reply-To"),
-                    msgIdHeader = header(payload, "Message-ID"),
-                    refs = header(payload, "References"),
-                    draft = "DRAFT" in labelsOf(m),
-                    subject = header(payload, "Subject")
-                )
-            )
-        }
-        val subject = if (ms.length() > 0) header(ms.getJSONObject(0).optJSONObject("payload"), "Subject") else ""
-        return MailThread(id, subject.ifBlank { "(bez tematu)" }, list)
-    }
-
-    fun attachment(token: String, messageId: String, attachmentId: String): ByteArray {
-        val j = JSONObject(exec(token, Request.Builder().url("$API/messages/$messageId/attachments/$attachmentId")))
-        return Base64.decode(j.getString("data"), Base64.URL_SAFE)
-    }
-
-    /** Liczba nieprzeczytanych wątków w Odebranych. */
-    fun inboxUnread(token: String): Int =
-        JSONObject(exec(token, Request.Builder().url("$API/labels/INBOX"))).optInt("threadsUnread")
-
-    fun profileHistoryId(token: String): String =
-        JSONObject(exec(token, Request.Builder().url("$API/profile"))).optString("historyId")
-
-    /** Id nowych wiadomości w Odebranych od podanego punktu historii + nowy punkt odniesienia. */
-    fun newInboxMessages(token: String, startHistoryId: String): Pair<List<String>, String> {
-        val ids = ArrayList<String>()
-        var page: String? = null
-        var newest = startHistoryId
-        do {
-            val u = "$API/history".toHttpUrl().newBuilder()
-                .addQueryParameter("startHistoryId", startHistoryId)
-                .addQueryParameter("historyTypes", "messageAdded")
-                .addQueryParameter("labelId", "INBOX")
-                .addQueryParameter("maxResults", "100")
-            if (page != null) u.addQueryParameter("pageToken", page)
-            val j = JSONObject(exec(token, Request.Builder().url(u.build())))
-            val h = j.optJSONArray("history") ?: JSONArray()
-            for (i in 0 until h.length()) {
-                val added = h.getJSONObject(i).optJSONArray("messagesAdded") ?: continue
-                for (k in 0 until added.length()) {
-                    val m = added.getJSONObject(k).getJSONObject("message")
-                    val labels = labelsOf(m)
-                    if ("INBOX" in labels && "UNREAD" in labels) ids.add(m.getString("id"))
-                }
-            }
-            j.optString("historyId").takeIf { it.isNotEmpty() }?.let { newest = it }
-            page = j.optString("nextPageToken").ifEmpty { null }
-        } while (page != null)
-        return ids to newest
-    }
-
-    /** Pojedyncza wiadomość do powiadomienia (nagłówki From/Subject + fragment). */
-    fun messageRow(token: String, id: String): MailNew {
-        val u = "$API/messages/$id".toHttpUrl().newBuilder()
-            .addQueryParameter("format", "metadata")
-            .addQueryParameter("metadataHeaders", "From")
-            .addQueryParameter("metadataHeaders", "Subject")
-            .build()
-        val m = JSONObject(exec(token, Request.Builder().url(u)))
-        val p = m.optJSONObject("payload")
-        val from = header(p, "From")
-        val row = MailRow(
-            id = m.optString("threadId", id),
-            who = senderName(from),
-            subject = header(p, "Subject").ifBlank { "(bez tematu)" },
-            snippet = unescapeHtml(m.optString("snippet")),
-            time = m.optString("internalDate").toLongOrNull() ?: 0L,
-            unread = true,
-            count = 1
-        )
-        return MailNew(row, senderEmail(from))
-    }
-
-    /** Wartości podanych nagłówków z ostatnich wiadomości w folderze (do podpowiedzi adresatów). */
-    suspend fun recentHeaders(token: String, label: String, count: Int, names: List<String>): List<List<String>> = coroutineScope {
-        val u = "$API/messages".toHttpUrl().newBuilder()
-            .addQueryParameter("labelIds", label)
-            .addQueryParameter("maxResults", count.toString())
-            .build()
-        val arr = JSONObject(exec(token, Request.Builder().url(u))).optJSONArray("messages") ?: JSONArray()
-        val ids = (0 until arr.length()).map { arr.getJSONObject(it).getString("id") }
-        val sem = Semaphore(6)
-        ids.map { id ->
-            async(Dispatchers.IO) {
-                sem.withPermit {
-                    val b = "$API/messages/$id".toHttpUrl().newBuilder().addQueryParameter("format", "metadata")
-                    names.forEach { b.addQueryParameter("metadataHeaders", it) }
-                    val p = JSONObject(exec(token, Request.Builder().url(b.build()))).optJSONObject("payload")
-                    names.map { header(p, it) }
-                }
-            }
-        }.awaitAll()
-    }
-
-    private fun post(token: String, path: String, body: String) {
-        exec(token, Request.Builder().url("$API/$path").post(body.toRequestBody(json)))
-    }
-
-    fun markRead(token: String, threadId: String) =
-        post(token, "threads/$threadId/modify", "{\"removeLabelIds\":[\"UNREAD\"]}")
-
-    private fun rawBody(raw: String, threadId: String?): String {
-        val o = JSONObject().put("raw", raw)
-        if (!threadId.isNullOrEmpty()) o.put("threadId", threadId)
-        return o.toString()
-    }
-
-    fun send(token: String, raw: String, threadId: String?) = post(token, "messages/send", rawBody(raw, threadId))
-
-    fun saveDraft(token: String, raw: String, threadId: String?) =
-        post(token, "drafts", JSONObject().put("message", JSONObject(rawBody(raw, threadId))).toString())
-
-    /** Usuwa szkic, którego wiadomość ma id [messageId] (po zapisaniu nowej wersji albo po wysłaniu). */
-    fun deleteDraft(token: String, messageId: String) {
-        var page: String? = null
-        do {
-            val u = "$API/drafts".toHttpUrl().newBuilder().addQueryParameter("maxResults", "100")
-            if (page != null) u.addQueryParameter("pageToken", page)
-            val j = JSONObject(exec(token, Request.Builder().url(u.build())))
-            val a = j.optJSONArray("drafts") ?: JSONArray()
-            for (i in 0 until a.length()) {
-                val d = a.getJSONObject(i)
-                if (d.optJSONObject("message")?.optString("id") == messageId) {
-                    exec(token, Request.Builder().url("$API/drafts/${d.getString("id")}").delete())
-                    return
-                }
-            }
-            page = j.optString("nextPageToken").ifEmpty { null }
-        } while (page != null)
-    }
-
-    fun trash(token: String, threadId: String) = post(token, "threads/$threadId/trash", "{}")
-
-    fun untrash(token: String, threadId: String) = post(token, "threads/$threadId/untrash", "{}")
-
-    /** Trwale usuwa wszystko z kosza (partiami po 500 wiadomości). Zwraca liczbę usuniętych wiadomości. */
-    fun deleteAllTrash(token: String): Int {
-        var total = 0
-        repeat(40) {
-            val u = "$API/messages".toHttpUrl().newBuilder()
-                .addQueryParameter("labelIds", "TRASH")
-                .addQueryParameter("includeSpamTrash", "true")
-                .addQueryParameter("maxResults", "500")
-                .build()
-            val arr = JSONObject(exec(token, Request.Builder().url(u))).optJSONArray("messages") ?: JSONArray()
-            if (arr.length() == 0) return total
-            val ids = JSONArray()
-            for (i in 0 until arr.length()) ids.put(arr.getJSONObject(i).getString("id"))
-            post(token, "messages/batchDelete", JSONObject().put("ids", ids).toString())
-            total += arr.length()
-        }
-        return total
-    }
-}
-
 // ───────────────────────────── POMOCNICZE ─────────────────────────────
 
 /** Odświeża książkę adresową z historii poczty: wysłane (ważniejsze) i odebrane. */
@@ -566,27 +170,20 @@ private fun replyInit(t: MailThread, myEmail: String, all: Boolean, sig: String)
     )
 }
 
-/** Rozkłada tekst szkicu na treść, podpis (po „-- ”) i cytat, tak jak składa je okno pisania. */
+/** Buduje okno pisania z zapisanego szkicu. */
 private fun draftInit(t: MailThread, m: MailMessage, atts: List<OutAttachment>): ComposeInit {
     val plain = m.text ?: m.html?.let { android.text.Html.fromHtml(it, android.text.Html.FROM_HTML_MODE_LEGACY).toString() }.orEmpty()
-    val lines = plain.replace("\r", "").trimEnd().lines()
-    var q = lines.indexOfFirst { it.startsWith(">") }
-    if (q > 0 && lines[q - 1].trimEnd().endsWith(":")) q -= 1
-    val head = if (q >= 0) lines.subList(0, q) else lines
-    val s = head.indexOfLast { it.trimEnd() == "--" }
-    val body = (if (s >= 0) head.subList(0, s) else head).joinToString("\n").trimEnd()
-    val sig = if (s >= 0) head.subList(s + 1, head.size).joinToString("\n").trim() else ""
-    val quote = if (q >= 0) lines.subList(q, lines.size).joinToString("\n") else ""
+    val d = splitDraft(plain)
     val refs = m.refs.trim()
     return ComposeInit(
         to = m.to, cc = m.cc, subject = m.subject.ifBlank { t.subject.takeIf { it != "(bez tematu)" }.orEmpty() },
-        body = body, signature = sig, quote = quote,
+        body = d.body, signature = d.signature, quote = d.quote,
         threadId = t.id, inReplyTo = refs.split(Regex("\\s+")).lastOrNull().orEmpty(), references = refs,
         draftId = m.id, attachments = atts
     )
 }
 
-private fun unescapeHtml(s: String): String =
+internal fun unescapeHtml(s: String): String =
     s.replace("&#39;", "'").replace("&quot;", "\"").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
 
 /** Sam adres e-mail z nagłówka From, małymi literami. */
@@ -601,7 +198,7 @@ internal fun senderName(h: String): String {
     return h.substringAfter("<", h).substringBefore(">").trim()
 }
 
-private fun mailTime(t: Long): String {
+internal fun mailTime(t: Long): String {
     if (t <= 0L) return ""
     val now = Calendar.getInstance()
     val c = Calendar.getInstance().apply { timeInMillis = t }
@@ -635,10 +232,10 @@ private fun mailGroup(t: Long): String {
     }
 }
 
-private fun mailTimeFull(t: Long): String =
+internal fun mailTimeFull(t: Long): String =
     if (t <= 0L) "" else SimpleDateFormat("d MMM yyyy, HH:mm", Locale("pl", "PL")).format(Date(t))
 
-private fun sizeText(b: Long): String = when {
+internal fun sizeText(b: Long): String = when {
     b >= 1_048_576 -> String.format(Locale("pl", "PL"), "%.1f MB", b / 1_048_576.0)
     b >= 1024 -> "${b / 1024} KB"
     else -> "$b B"
@@ -661,7 +258,7 @@ private fun stripDarkMedia(html: String): String {
     }
 }
 
-private fun wrapHtml(rawBody: String, dark: Boolean, textColor: Int, isHtml: Boolean): String {
+internal fun wrapHtml(rawBody: String, dark: Boolean, textColor: Int, isHtml: Boolean): String {
     val body = if (dark && isHtml) stripDarkMedia(rawBody) else rawBody
     // Mail HTML w ciemnym motywie odwracamy filtrem, więc domyślny tekst ma być ciemny (po odwróceniu jasny).
     val col = if (dark && isHtml) "#111111" else String.format("#%06X", textColor and 0xFFFFFF)
@@ -674,12 +271,12 @@ private fun wrapHtml(rawBody: String, dark: Boolean, textColor: Int, isHtml: Boo
         "img{max-width:100%;height:auto}table{max-width:100%}pre{white-space:pre-wrap}$darkFix</style></head><body>$body</body></html>"
 }
 
-private fun escapeText(t: String): String = plainToHtml(t)
+internal fun escapeText(t: String): String = plainToHtml(t)
 
 internal fun isPdf(a: MailAttachment): Boolean =
     a.mime.equals("application/pdf", ignoreCase = true) || a.name.endsWith(".pdf", ignoreCase = true)
 
-private fun saveAttachment(ctx: Context, a: MailAttachment, bytes: ByteArray): File {
+internal fun saveAttachment(ctx: Context, a: MailAttachment, bytes: ByteArray): File {
     val safe = a.name.replace(Regex("[^\\p{L}\\p{N}._ -]"), "_").ifBlank { "zalacznik" }
     val dir = File(ctx.cacheDir, "mail/${a.messageId}").apply { mkdirs() }
     return File(dir, safe).also { it.writeBytes(bytes) }
@@ -1470,220 +1067,4 @@ private fun MailRowCard(r: MailRow, loading: Boolean, selected: Boolean, onClick
         }
         Box(Modifier.fillMaxWidth().padding(start = 66.dp).height(1.dp).background(cs.outlineVariant))
     }
-}
-
-// ───────────────────────────── WĄTEK (ROZMOWA) ─────────────────────────────
-
-@Composable
-private fun MailThreadView(
-    thread: MailThread,
-    folder: String,
-    myEmail: String,
-    trusted: List<String>,
-    onReply: (Boolean) -> Unit,
-    onEditDraft: (MailMessage) -> Unit,
-    onTrust: (String) -> Unit,
-    fetchAttachment: suspend (MailAttachment) -> ByteArray,
-    onOpenPdf: (String, File) -> Unit,
-    onTrash: () -> Unit,
-    onRestore: () -> Unit,
-    onBack: () -> Unit
-) {
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var confirm by remember { mutableStateOf(false) }
-    var info by remember { mutableStateOf("") }
-    var busyAtt by remember { mutableStateOf<String?>(null) }
-    // Rozwinięta jest ostatnia wiadomość i nieprzeczytane; reszta zwinięta do jednej linii.
-    val expanded = remember(thread.id) {
-        mutableStateMapOf<String, Boolean>().apply {
-            thread.messages.forEachIndexed { i, m -> put(m.id, i == thread.messages.lastIndex || m.unread) }
-        }
-    }
-    val images = remember(thread.id) { mutableStateMapOf<String, Boolean>() }
-
-    AppScaffold(
-        thread.subject,
-        onBack,
-        actions = {
-            if (folder == "TRASH") {
-                TextButton(onClick = onRestore) { Text("Przywróć") }
-            } else {
-                IconButton(onClick = { confirm = true }) { Icon(Icons.Filled.Delete, contentDescription = "Usuń") }
-            }
-        }
-    ) { pad ->
-        Column(
-            Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(
-                thread.subject,
-                fontWeight = FontWeight.Bold,
-                fontSize = 20.sp,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            thread.messages.forEach { m ->
-                val own = myEmail.isNotEmpty() && m.from.contains(myEmail, ignoreCase = true)
-                val open = expanded[m.id] == true
-                val cs = MaterialTheme.colorScheme
-                val shape = RoundedCornerShape(16.dp)
-                Column(
-                    Modifier.fillMaxWidth()
-                        .clip(shape)
-                        .background(if (own) cs.primary.copy(alpha = 0.08f) else cs.surface)
-                        .border(1.dp, cs.outlineVariant, shape)
-                        .clickable { expanded[m.id] = !open }
-                        .padding(14.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier.size(36.dp).clip(CircleShape).background(cs.primary.copy(alpha = 0.12f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                senderName(m.from).firstOrNull()?.uppercaseChar()?.toString() ?: "?",
-                                fontWeight = FontWeight.Bold,
-                                color = cs.primary
-                            )
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                if (own) "Ty" else senderName(m.from).ifBlank { "—" },
-                                fontWeight = FontWeight.Bold,
-                                color = cs.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (open) {
-                                Text(
-                                    "Do: " + splitAddrs(m.to).joinToString(", ") { senderName(it) }.ifBlank { "—" },
-                                    fontSize = 13.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    color = cs.onSurfaceVariant
-                                )
-                            } else SubText(m.snippet.take(80))
-                        }
-                        SubText(if (open) mailTimeFull(m.time).replace(" ${Calendar.getInstance().get(Calendar.YEAR)},", ",") else mailTime(m.time))
-                    }
-                    if (open) {
-                        Spacer(Modifier.size(10.dp))
-                        val showImages = images[m.id] == true || senderEmail(m.from) in trusted
-                        val html = m.html
-                        val body = when {
-                            html != null -> html
-                            m.text != null -> escapeText(m.text)
-                            else -> escapeText(m.snippet)
-                        }
-                        MailBody(
-                            wrapHtml(
-                                body,
-                                dark = cs.background.luminance() < 0.5f,
-                                textColor = cs.onSurface.toArgb(),
-                                isHtml = html != null
-                            ),
-                            showImages
-                        )
-                        if (html != null && !showImages && html.contains("<img", ignoreCase = true)) {
-                            Row {
-                                TextButton(onClick = { images[m.id] = true }) { Text("Pokaż obrazy") }
-                                if (!own) TextButton(onClick = { onTrust(senderEmail(m.from)) }) { Text("Ufaj nadawcy") }
-                            }
-                        }
-                        if (folder == "DRAFT" && (m.draft || m.id.startsWith("DRAFT|"))) {
-                            Button(onClick = { onEditDraft(m) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Edytuj szkic") }
-                        }
-                        m.attachments.forEach { a ->
-                            val key = a.messageId + a.attachmentId
-                            OutlinedButton(
-                                enabled = busyAtt == null,
-                                onClick = {
-                                    scope.launch {
-                                        busyAtt = key
-                                        info = ""
-                                        try {
-                                            val bytes = withContext(Dispatchers.IO) { fetchAttachment(a) }
-                                            val f = withContext(Dispatchers.IO) { saveAttachment(ctx, a, bytes) }
-                                            if (isPdf(a)) onOpenPdf(a.name, f) else openFile(ctx, a, f)
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (e: android.content.ActivityNotFoundException) {
-                                            info = "Brak aplikacji do otwarcia tego typu pliku."
-                                        } catch (e: Exception) {
-                                            info = "Nie udało się pobrać załącznika: " + (e.message ?: e.javaClass.simpleName)
-                                        } finally {
-                                            busyAtt = null
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
-                            ) {
-                                Text(
-                                    (if (busyAtt == key) "Pobieranie… " else "📎 ") + a.name + "  (" + sizeText(a.size) + ")",
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            if (info.isNotEmpty()) Text(info, fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
-            if (folder != "TRASH" && folder != "DRAFT") {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { onReply(false) }, modifier = Modifier.weight(1f)) { Text("Odpowiedz") }
-                    OutlinedButton(onClick = { onReply(true) }, modifier = Modifier.weight(1f)) { Text("Wszystkim") }
-                }
-            }
-        }
-    }
-
-    if (confirm) {
-        AlertDialog(
-            onDismissRequest = { confirm = false },
-            title = { Text("Przenieść rozmowę do kosza?") },
-            text = { Text(if (MailApi.isImap(LocalContext.current)) "Wiadomości trafią do kosza. Usuniesz je na stałe, opróżniając kosz." else "Wiadomości zostaną w koszu przez 30 dni, potem Gmail usunie je na stałe.") },
-            confirmButton = { TextButton(onClick = { confirm = false; onTrash() }) { Text("Usuń") } },
-            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Anuluj") } }
-        )
-    }
-}
-
-@Composable
-private fun MailBody(html: String, showImages: Boolean) {
-    val ctx = LocalContext.current
-    AndroidView(
-        factory = { c ->
-            WebView(c).apply {
-                settings.javaScriptEnabled = false
-                if (android.os.Build.VERSION.SDK_INT >= 29) {
-                    @Suppress("DEPRECATION")
-                    settings.forceDark = android.webkit.WebSettings.FORCE_DARK_OFF
-                }
-                settings.loadWithOverviewMode = true
-                settings.useWideViewPort = true
-                settings.allowFileAccess = false
-                settings.allowContentAccess = false
-                setBackgroundColor(0)
-                webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                        try {
-                            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(request.url.toString())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                        } catch (e: Exception) { }
-                        return true
-                    }
-                }
-            }
-        },
-        update = { w ->
-            w.settings.blockNetworkImage = !showImages
-            if (w.tag != html) {
-                w.tag = html
-                w.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
-            }
-        },
-        modifier = Modifier.fillMaxWidth()
-    )
 }

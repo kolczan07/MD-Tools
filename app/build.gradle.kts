@@ -45,7 +45,9 @@ android {
             if (ksFile.exists()) signingConfig = signingConfigs.getByName("release")
         }
         release {
-            isMinifyEnabled = false
+            // R8 usuwa nieużywany kod (mniejszy APK); bez zaciemniania nazw — patrz proguard-rules.pro.
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("release")
         }
     }
@@ -81,6 +83,8 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
+
     implementation("androidx.webkit:webkit:1.11.0")
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")

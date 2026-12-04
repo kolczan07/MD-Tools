@@ -35,8 +35,8 @@ fun BootLogo(background: Color, word: String = "MD-Tools", subtitle: String = "P
             word.forEachIndexed { i, ch ->
                 val a = remember { Animatable(0f) }
                 LaunchedEffect(Unit) {
-                    delay(100L + i * 90L)
-                    a.animateTo(1f, tween(350, easing = FastOutSlowInEasing))
+                    delay(40L + i * 45L)
+                    a.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
                 }
                 Text(
                     ch.toString(),
@@ -52,8 +52,8 @@ fun BootLogo(background: Color, word: String = "MD-Tools", subtitle: String = "P
         }
         val sub = remember { Animatable(0f) }
         LaunchedEffect(Unit) {
-            delay(950)
-            sub.animateTo(1f, tween(500))
+            delay(450)
+            sub.animateTo(1f, tween(300))
         }
         Text(
             subtitle,
