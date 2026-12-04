@@ -676,7 +676,7 @@ private fun wrapHtml(rawBody: String, dark: Boolean, textColor: Int, isHtml: Boo
 
 private fun escapeText(t: String): String = plainToHtml(t)
 
-private fun isPdf(a: MailAttachment): Boolean =
+internal fun isPdf(a: MailAttachment): Boolean =
     a.mime.equals("application/pdf", ignoreCase = true) || a.name.endsWith(".pdf", ignoreCase = true)
 
 private fun saveAttachment(ctx: Context, a: MailAttachment, bytes: ByteArray): File {
@@ -685,7 +685,7 @@ private fun saveAttachment(ctx: Context, a: MailAttachment, bytes: ByteArray): F
     return File(dir, safe).also { it.writeBytes(bytes) }
 }
 
-private fun openFile(ctx: Context, a: MailAttachment, f: File) {
+internal fun openFile(ctx: Context, a: MailAttachment, f: File) {
     val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", f)
     val i = Intent(Intent.ACTION_VIEW).apply {
         setDataAndType(uri, a.mime.ifBlank { "*/*" })

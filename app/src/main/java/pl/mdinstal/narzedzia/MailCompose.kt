@@ -491,6 +491,40 @@ fun MailComposeScreen(
         if (dirty) askClose = true else onClose(false)
     }
 
+    var pdfView by remember { mutableStateOf<Pair<String, java.io.File>?>(null) }
+
+    /** Podgląd załącznika z okna pisania: kopia do pamięci podręcznej, PDF w aplikacji, reszta w innej aplikacji. */
+    fun openAttachment(a: OutAttachment) {
+        if (busy) return
+        scope.launch {
+            error = ""
+            try {
+                val f = withContext(Dispatchers.IO) {
+                    val safe = a.name.replace(Regex("[^\\p{L}\\p{N}._ -]"), "_").ifBlank { "zalacznik" }
+                    val dir = java.io.File(ctx.cacheDir, "mail/podglad").apply { deleteRecursively(); mkdirs() }
+                    val out = java.io.File(dir, safe)
+                    (ctx.contentResolver.openInputStream(a.uri) ?: throw IOException("Nie można odczytać pliku ${a.name}"))
+                        .use { input -> out.outputStream().use { input.copyTo(it) } }
+                    out
+                }
+                val info = MailAttachment("", "", a.name, a.mime, a.size)
+                if (isPdf(info)) pdfView = a.name to f else openFile(ctx, info, f)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: android.content.ActivityNotFoundException) {
+                error = "Brak aplikacji do otwarcia tego typu pliku."
+            } catch (e: Exception) {
+                error = "Nie udało się otworzyć załącznika: " + (e.message ?: e.javaClass.simpleName)
+            }
+        }
+    }
+
+    pdfView?.let { (name, file) ->
+        BackHandler { pdfView = null }
+        PdfViewerScreen(name, file, onClose = { pdfView = null })
+        return
+    }
+
     BackHandler { tryClose() }
 
     val cs = MaterialTheme.colorScheme
@@ -572,7 +606,8 @@ fun MailComposeScreen(
             }
             atts.toList().forEach { a ->
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(cs.surfaceVariant).padding(start = 12.dp, top = 4.dp, bottom = 4.dp, end = 4.dp),
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(cs.surfaceVariant)
+                        .clickable { openAttachment(a) }.padding(start = 12.dp, top = 4.dp, bottom = 4.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(Icons.Filled.AttachFile, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))

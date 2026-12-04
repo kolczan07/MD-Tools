@@ -2,6 +2,8 @@
 
 package pl.mdinstal.narzedzia
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
@@ -107,9 +109,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 @Composable
 fun NetworkScreen(onBack: () -> Unit, onOpen: (Screen) -> Unit) {
     AppScaffold("Sieć", onBack) { pad ->
-        Column(Modifier.fillMaxSize().padding(pad).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             NetTile("Speedtest", "Prędkość internetu (FIREPROBE)") { onOpen(Screen.Speedtest) }
             NetTile("Skaner WiFi", "Spektrum, kanały i siła sygnału") { onOpen(Screen.Wifi) }
+            NetTile("Ping i trasa", "Ping, tracert i test utraty pakietów") { onOpen(Screen.Ping) }
             NetTile("Skaner LAN", "Wykrywanie urządzeń w sieci lokalnej") { onOpen(Screen.Lan) }
             NetTile("SADP Hikvision", "Lista kamer i rejestratorów w sieci, podgląd obrazu") { onOpen(Screen.Sadp) }
         }
