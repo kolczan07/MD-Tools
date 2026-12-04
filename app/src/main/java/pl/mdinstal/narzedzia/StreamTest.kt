@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
@@ -42,7 +43,7 @@ import org.videolan.libvlc.MediaPlayer
 import org.videolan.libvlc.util.VLCVideoLayout
 
 /**
- * Test strumienia RTSP jednej kamery: przepływność, zgubione i uszkodzone klatki, przestoje (liczniki LibVLC).
+ * Test strumienia RTSP jednej kamery: podgląd z licznikami LibVLC oraz osobny pomiar strat pakietów RTP po UDP.
  * Jedna próba logowania na każde „Start” — po błędzie nie ponawiamy, żeby nie zablokować kamery.
  */
 @Composable
@@ -54,7 +55,9 @@ fun StreamTestScreen(ip: String, model: String, onBack: () -> Unit) {
     val maxCh = remember { nvrChannels(model) }
     var channel by remember { mutableIntStateOf(1) }
     var main by remember { mutableStateOf(true) }
-    var udp by remember { mutableStateOf(true) }
+    var udp by remember { mutableStateOf(false) }
+    var measuring by remember { mutableStateOf(false) }
+    var lossReport by remember { mutableStateOf("") }
     var running by remember { mutableStateOf(false) }
     var report by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
@@ -83,19 +86,21 @@ fun StreamTestScreen(ip: String, model: String, onBack: () -> Unit) {
         }
     }
 
-    DisposableEffect(running) {
-        view.keepScreenOn = running
+    DisposableEffect(running, measuring) {
+        view.keepScreenOn = running || measuring
         onDispose { view.keepScreenOn = false }
     }
+
+    fun streamPath() = "Streaming/Channels/$channel" + (if (main) "01" else "02")
 
     fun start() {
         val c = creds ?: return
         error = ""
         report = ""
+        lossReport = ""
         player.stop()
         media?.release()
-        val path = "Streaming/Channels/$channel" + (if (main) "01" else "02")
-        val m = Media(vlc, Uri.parse("rtsp://$ip:554/$path"))
+        val m = Media(vlc, Uri.parse("rtsp://$ip:554/${streamPath()}"))
         m.addOption(":rtsp-user=${c.first}")
         m.addOption(":rtsp-pwd=${c.second}")
         if (!udp) m.addOption(":rtsp-tcp")
@@ -141,6 +146,19 @@ fun StreamTestScreen(ip: String, model: String, onBack: () -> Unit) {
         }
     }
 
+    LaunchedEffect(measuring) {
+        val c = creds
+        if (!measuring || c == null) return@LaunchedEffect
+        try {
+            measureRtpLoss(ip, streamPath(), c.first, c.second) { lossReport = it }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = e.message ?: "Pomiar nie powiódł się."
+            measuring = false
+        }
+    }
+
     AppScaffold("Test obrazu", onBack) { pad ->
         Column(
             Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(16.dp),
@@ -152,32 +170,39 @@ fun StreamTestScreen(ip: String, model: String, onBack: () -> Unit) {
                 modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = main, enabled = !running, onClick = { main = true }, label = { Text("Główny") })
-                FilterChip(selected = !main, enabled = !running, onClick = { main = false }, label = { Text("Pomocniczy") })
-                FilterChip(selected = udp, enabled = !running, onClick = { udp = true }, label = { Text("UDP") })
-                FilterChip(selected = !udp, enabled = !running, onClick = { udp = false }, label = { Text("TCP") })
+                FilterChip(selected = main, enabled = !running && !measuring, onClick = { main = true }, label = { Text("Główny") })
+                FilterChip(selected = !main, enabled = !running && !measuring, onClick = { main = false }, label = { Text("Pomocniczy") })
+                FilterChip(selected = udp, enabled = !running && !measuring, onClick = { udp = true }, label = { Text("UDP") })
+                FilterChip(selected = !udp, enabled = !running && !measuring, onClick = { udp = false }, label = { Text("TCP") })
             }
             if (maxCh > 1) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(enabled = !running && channel > 1, onClick = { channel-- }) { Text("−") }
+                    OutlinedButton(enabled = !running && !measuring && channel > 1, onClick = { channel-- }) { Text("−") }
                     Text("Kanał $channel z $maxCh", color = cs.onSurface)
-                    OutlinedButton(enabled = !running && channel < maxCh, onClick = { channel++ }) { Text("+") }
+                    OutlinedButton(enabled = !running && !measuring && channel < maxCh, onClick = { channel++ }) { Text("+") }
                 }
             }
             if (creds == null) SubText("Najpierw zapisz login i hasło: Ustawienia → Konta i integracje → Kamery.")
-            Button(enabled = creds != null, onClick = { if (running) running = false else start() }, modifier = Modifier.fillMaxWidth()) {
+            Button(enabled = creds != null && !measuring, onClick = { if (running) running = false else start() }, modifier = Modifier.fillMaxWidth()) {
                 Text(if (running) "Stop" else "Start")
             }
+            OutlinedButton(enabled = creds != null && !running, onClick = {
+                if (!measuring) { error = ""; report = ""; lossReport = "" }
+                measuring = !measuring
+            }, modifier = Modifier.fillMaxWidth()) { Text(if (measuring) "Zakończ pomiar" else "Zmierz straty pakietów (UDP)") }
             if (error.isNotEmpty()) Text(error, fontSize = 13.sp, color = cs.error)
-            if (report.isNotEmpty()) {
-                AppCard(Modifier.fillMaxWidth()) { Text(report, Modifier.padding(16.dp), color = cs.onSurface) }
-                if (!running) OutlinedButton(onClick = {
-                    val head = "Test obrazu $ip $model, strumień " + (if (main) "główny" else "pomocniczy") + ", " + (if (udp) "UDP" else "TCP") + "\n"
-                    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, head + report)
+            val result = lossReport.ifEmpty { report }
+            if (result.isNotEmpty()) {
+                AppCard(Modifier.fillMaxWidth()) { Text(result, Modifier.padding(16.dp), color = cs.onSurface) }
+                if (!running && !measuring) OutlinedButton(onClick = {
+                    val kind = if (lossReport.isNotEmpty()) "Pomiar strat UDP" else "Test obrazu"
+                    val transport = if (lossReport.isNotEmpty()) "" else ", " + (if (udp) "UDP" else "TCP")
+                    val head = "$kind $ip $model, kanał $channel, strumień " + (if (main) "główny" else "pomocniczy") + transport + "\n"
+                    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, head + result)
                     ctx.startActivity(Intent.createChooser(send, "Udostępnij wynik"))
                 }, modifier = Modifier.fillMaxWidth()) { Text("Udostępnij wynik") }
             }
-            SubText("Liczniki dotyczą drogi telefon–kamera. Przy UDP straty sieci widać jako uszkodzenia i nieciągłości, przy TCP raczej jako przestoje.")
+            SubText("Liczniki podglądu nie pokazują pakietów zgubionych po UDP. Do tego służy „Zmierz straty pakietów”: pobiera strumień bez wyświetlania obrazu i liczy braki na drodze kamera–telefon.")
         }
     }
 }

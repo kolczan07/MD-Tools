@@ -38,4 +38,18 @@ class LogicTest {
         assertEquals(2, s.longestStreak)
         assertEquals(15f, s.avg, 0.001f)
     }
+
+    @Test fun rtpLossWithWrapAndReorder() {
+        val c = SeqCounter()
+        listOf(65534, 65535, 0, 3, 2, 4).forEach { c.add(it) }
+        assertEquals(6L, c.received)
+        assertEquals(1L, c.lost)
+        assertEquals(2, c.longest)
+        assertEquals(1L, c.late)
+    }
+
+    @Test fun sdpVideoControl() {
+        val sdp = "v=0\r\na=control:*\r\nm=video 0 RTP/AVP 96\r\na=control:trackID=1\r\nm=audio 0 RTP/AVP 8\r\na=control:trackID=2\r\n"
+        assertEquals("rtsp://1.2.3.4/ch/trackID=1", videoControlUrl(sdp, "rtsp://1.2.3.4/ch/"))
+    }
 }
