@@ -152,7 +152,26 @@ object Prefs {
     }
 
     fun clearCamCreds(c: Context) {
-        secure(c)?.edit()?.remove("cam_user")?.remove("cam_pass")?.remove("cam_bad")?.apply()
+        val s = secure(c) ?: return
+        val e = s.edit().remove("cam_user").remove("cam_pass").remove("cam_bad")
+        s.all.keys.filter { it.startsWith("camip_") }.forEach { e.remove(it) }
+        e.apply()
+    }
+
+    /** Dane dla konkretnego adresu (np. domofon z innym hasłem), a gdy ich nie ma — domyślne. */
+    fun camCredsFor(c: Context, ip: String): Pair<String, String>? {
+        val s = secure(c) ?: return null
+        val u = s.getString("camip_user_$ip", null)
+        val p = s.getString("camip_pass_$ip", null)
+        return if (!u.isNullOrEmpty() && !p.isNullOrEmpty()) u to p else camCreds(c)
+    }
+
+    fun saveCamCredsFor(c: Context, ip: String, user: String, pass: String) {
+        secure(c)?.edit()?.putString("camip_user_$ip", user)?.putString("camip_pass_$ip", pass)?.apply()
+    }
+
+    fun clearCamCredsFor(c: Context, ip: String) {
+        secure(c)?.edit()?.remove("camip_user_$ip")?.remove("camip_pass_$ip")?.apply()
     }
 
     /** Kamera odrzuciła zapisane dane — nie próbujemy ich więcej, dopóki użytkownik nie wpisze nowych. */

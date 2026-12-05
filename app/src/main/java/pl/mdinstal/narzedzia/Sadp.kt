@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -59,6 +60,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -106,7 +108,7 @@ private fun parseSadp(xml: String): SadpDevice? {
 }
 
 /** Interfejs sieci lokalnej (Wi-Fi / Ethernet / hotspot telefonu), na którym wysyłamy multicast. */
-private fun lanInterface(): NetworkInterface? = try {
+internal fun lanInterface(): NetworkInterface? = try {
     NetworkInterface.getNetworkInterfaces().toList()
         .filter { it.isUp && !it.isLoopback && it.supportsMulticast() && it.interfaceAddresses.any { a -> a.address.isSiteLocalAddress && a.address.address.size == 4 } }
         .sortedBy { n ->
@@ -191,13 +193,24 @@ fun SadpScreen(onBack: () -> Unit) {
     var scanning by remember { mutableStateOf(false) }
     var job by remember { mutableStateOf<Job?>(null) }
     var selected by remember { mutableStateOf<SadpDevice?>(null) }
+    val onvif = remember { mutableStateListOf<OnvifDevice>() }
+    var onvifSelected by remember { mutableStateOf<OnvifDevice?>(null) }
+    var addingIp by remember { mutableStateOf(false) }
+    var manualIp by remember { mutableStateOf("") }
+    var manualPort by remember { mutableStateOf("80") }
 
     fun scan() {
         if (scanning) return
         devices.clear()
+        onvif.clear()
         scanning = true
         job = scope.launch {
-            try { sadpScan(ctx) { devices.add(it) } } finally { scanning = false }
+            try {
+                coroutineScope {
+                    launch { sadpScan(ctx) { devices.add(it) } }
+                    launch { onvifScan(ctx) { onvif.add(it) } }
+                }
+            } finally { scanning = false }
         }
     }
 
@@ -206,16 +219,27 @@ fun SadpScreen(onBack: () -> Unit) {
     val sel = selected
     if (sel != null) {
         BackHandler { selected = null }
-        CameraView(sel, onBack = { selected = null })
+        CameraView(sel, onBack = { selected = null }, onOnvif = {
+            onvifSelected = onvif.firstOrNull { it.ip == sel.ip } ?: manualOnvif(sel.ip, sel.httpPort, sel.model)
+            selected = null
+        })
+        return
+    }
+
+    onvifSelected?.let { o ->
+        BackHandler { onvifSelected = null }
+        OnvifScreen(o, onBack = { onvifSelected = null })
         return
     }
 
     val cs = MaterialTheme.colorScheme
     val activeCount = devices.count { it.activated }
-    AppScaffold("Kamery Hikvision", onBack, onRefresh = { scan() }, refreshing = scanning) { pad ->
+    // urządzenia widoczne w SADP pokazujemy raz, jako Hikvision
+    val others = onvif.filter { o -> devices.none { it.ip == o.ip } }.sortedBy { ipKey(it.ip) }
+    AppScaffold("Kamery", onBack, onRefresh = { scan() }, refreshing = scanning) { pad ->
         Column(Modifier.fillMaxSize().padding(pad).padding(horizontal = 16.dp)) {
             Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                CamStat(devices.size.toString(), "urządzeń", cs.onSurface, Modifier.weight(1f))
+                CamStat((devices.size + others.size).toString(), "urządzeń", cs.onSurface, Modifier.weight(1f))
                 CamStat(activeCount.toString(), "aktywnych", OnlineGreen, Modifier.weight(1f))
                 CamStat((devices.size - activeCount).toString(), "nieaktywnych", cs.onSurfaceVariant, Modifier.weight(1f))
             }
@@ -226,9 +250,10 @@ fun SadpScreen(onBack: () -> Unit) {
             ) {
                 if (scanning) OutlinedButton(onClick = { job?.cancel() }) { Text("Stop") }
                 else Button(onClick = { scan() }) { Text("Szukaj ponownie") }
-                SubText(if (scanning) "Szukanie w sieci…" else "Wyszukiwanie SADP zakończone")
+                SubText(if (scanning) "Szukanie w sieci…" else "Wyszukiwanie zakończone")
             }
-            if (!scanning && devices.isEmpty()) {
+            OutlinedButton(onClick = { addingIp = true }, modifier = Modifier.padding(top = 8.dp)) { Text("Dodaj po IP (ONVIF)") }
+            if (!scanning && devices.isEmpty() && others.isEmpty()) {
                 SubText(
                     "Nie znaleziono urządzeń. Połącz telefon z tą samą siecią co kamery (Wi-Fi lub hotspot) i spróbuj ponownie.",
                     Modifier.padding(top = 16.dp)
@@ -237,6 +262,17 @@ fun SadpScreen(onBack: () -> Unit) {
                 SubText("Tylko wyszukiwanie — aplikacja niczego nie zmienia w urządzeniach. Dotknij kamery, aby zobaczyć obraz.", Modifier.padding(top = 8.dp, bottom = 4.dp))
             }
             LazyColumn(Modifier.weight(1f).padding(top = 4.dp)) {
+                items(others, key = { "onvif" + it.ip }) { o ->
+                    AppCard(Modifier.fillMaxWidth().padding(bottom = 8.dp), onClick = { onvifSelected = o }) {
+                        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(o.ip, fontWeight = FontWeight.Bold, fontSize = 17.sp, color = cs.onSurface)
+                                SubText(o.name)
+                            }
+                            StatusPill("ONVIF", true)
+                        }
+                    }
+                }
                 items(devices.sortedBy { ipKey(it.ip) }, key = { it.ip + it.mac }) { d ->
                     AppCard(Modifier.fillMaxWidth().padding(bottom = 8.dp), onClick = { selected = d }) {
                         Column(Modifier.padding(14.dp)) {
@@ -263,7 +299,33 @@ fun SadpScreen(onBack: () -> Unit) {
             }
         }
     }
+
+    if (addingIp) AlertDialog(
+        onDismissRequest = { addingIp = false },
+        title = { Text("Urządzenie ONVIF") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SubText("Przydatne przez VPN, gdzie wyszukiwanie zwykle nie działa.")
+                LabeledField("Adres IP:", manualIp, { manualIp = it })
+                LabeledField("Port ONVIF:", manualPort, { manualPort = it }, keyboard = KeyboardType.Number)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val ip = manualIp.trim()
+                val port = manualPort.trim().toIntOrNull()
+                if (ip.matches(Regex("[A-Za-z0-9.-]+")) && port != null && port in 1..65535) {
+                    addingIp = false
+                    onvifSelected = manualOnvif(ip, port, "Dodane ręcznie")
+                }
+            }) { Text("Dalej") }
+        },
+        dismissButton = { TextButton(onClick = { addingIp = false }) { Text("Anuluj") } }
+    )
 }
+
+private fun manualOnvif(ip: String, port: Int, name: String) =
+    OnvifDevice(ip, "http://$ip:$port/onvif/device_service", name)
 
 private fun ipKey(ip: String): Long = try {
     ip.split(".").fold(0L) { a, p -> (a shl 8) or (p.toLong() and 0xFF) }
@@ -281,10 +343,12 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 @Composable
-private fun CameraView(d: SadpDevice, onBack: () -> Unit) {
+private fun CameraView(d: SadpDevice, onBack: () -> Unit, onOnvif: () -> Unit) {
     val ctx = LocalContext.current
     val cs = MaterialTheme.colorScheme
-    val saved = remember { Prefs.camCreds(ctx) }
+    val saved = remember { Prefs.camCredsFor(ctx, d.ip) }
+    var login by remember { mutableStateOf<CamLogin?>(null) }
+    var failed by remember { mutableStateOf(false) }
     var creds by remember { mutableStateOf(saved) }
     var asking by remember { mutableStateOf(saved == null && d.activated) }
     var channel by remember { mutableStateOf(1) }
@@ -299,9 +363,6 @@ private fun CameraView(d: SadpDevice, onBack: () -> Unit) {
             }
         )
     }
-    var user by remember { mutableStateOf(Prefs.camUser(ctx)) }
-    var pass by remember { mutableStateOf("") }
-    var showPass by remember { mutableStateOf(false) }
 
     val vlc = remember { LibVLC(ctx.applicationContext, arrayListOf("--network-caching=300")) }
     val player = remember { MediaPlayer(vlc) }
@@ -309,10 +370,12 @@ private fun CameraView(d: SadpDevice, onBack: () -> Unit) {
     DisposableEffect(Unit) {
         player.setEventListener { e ->
             when (e.type) {
-                MediaPlayer.Event.Playing -> { live = true; status = "" }
+                MediaPlayer.Event.Playing -> { live = true; status = ""; login?.save(ctx, d.ip); login = null }
                 MediaPlayer.Event.EncounteredError -> {
                     live = false
                     status = "UWAGA: nie udało się odtworzyć obrazu — to może być błędny login/hasło albo kodek (strumień główny bywa w H.265). Nie ponawiam automatycznie. Sprawdź dane albo zmień strumień."
+                    failed = true
+                    asking = true
                 }
             }
         }
@@ -487,40 +550,19 @@ private fun CameraView(d: SadpDevice, onBack: () -> Unit) {
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (d.activated) OutlinedButton(onClick = { pass = ""; asking = true }) { Text("Dane logowania") }
+                if (d.activated) OutlinedButton(onClick = { failed = false; asking = true }) { Text("Dane logowania") }
                 if (creds != null) OutlinedButton(onClick = { attempt++ }) { Text("Połącz ponownie") }
             }
+            if (d.activated) OutlinedButton(onClick = onOnvif) { Text("Strumienie przez ONVIF") }
         }
     }
 
-    if (asking) {
-        AlertDialog(
-            onDismissRequest = { asking = false },
-            title = { Text("Logowanie do kamer") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SubText("Dane zapiszą się (szyfrowane) w Ustawieniach użytkownika i będą używane domyślnie dla wszystkich kamer. Przy błędnych danych próba jest wykonywana jeden raz.")
-                    LabeledField("Login:", user, { user = it })
-                    LabeledField("Hasło:", pass, { pass = it }, password = !showPass)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = showPass, onCheckedChange = { showPass = it })
-                        Text("Pokaż hasło", color = MaterialTheme.colorScheme.onSurface)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (user.isNotBlank() && pass.isNotEmpty()) {
-                        Prefs.saveCamCreds(ctx, user.trim(), pass)
-                        creds = user.trim() to pass
-                        status = ""
-                        pass = ""
-                        asking = false
-                    }
-                }) { Text("Zapisz i połącz") }
-            },
-            dismissButton = { TextButton(onClick = { asking = false }) { Text("Anuluj") } }
-        )
+    if (asking) CamLoginDialog(d.ip, failed, onDismiss = { asking = false }) {
+        login = it
+        creds = it.creds
+        status = ""
+        asking = false
+        attempt++
     }
 }
 

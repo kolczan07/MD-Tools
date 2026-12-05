@@ -52,4 +52,20 @@ class LogicTest {
         val sdp = "v=0\r\na=control:*\r\nm=video 0 RTP/AVP 96\r\na=control:trackID=1\r\nm=audio 0 RTP/AVP 8\r\na=control:trackID=2\r\n"
         assertEquals("rtsp://1.2.3.4/ch/trackID=1", videoControlUrl(sdp, "rtsp://1.2.3.4/ch/"))
     }
+
+    @Test fun onvifProbeAndHost() {
+        val xml = "<e:Envelope xmlns:e=\"http://www.w3.org/2003/05/soap-envelope\" xmlns:d=\"urn:d\"><e:Body><d:ProbeMatches><d:ProbeMatch>" +
+            "<d:Scopes>onvif://www.onvif.org/name/HIKVISION%20X onvif://www.onvif.org/hardware/DS-1</d:Scopes>" +
+            "<d:XAddrs>http://10.0.0.9/onvif/device_service http://192.168.0.5/onvif/device_service</d:XAddrs>" +
+            "</d:ProbeMatch></d:ProbeMatches></e:Body></e:Envelope>"
+        val d = parseProbeMatch(xml, "192.168.0.5")!!
+        assertEquals("HIKVISION X DS-1", d.name)
+        assertEquals("http://192.168.0.5/onvif/device_service", d.serviceUrl)
+        assertEquals("rtsp://1.2.3.4:554/a?x=1&y=2", withHost("rtsp://u:p@10.0.0.9:554/a?x=1&y=2", "1.2.3.4"))
+    }
+
+    @Test fun chunkedHttp() {
+        val raw = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n"
+        assertEquals(200 to "abcde", parseHttp(raw.toByteArray()))
+    }
 }

@@ -177,14 +177,15 @@ private fun udpPair(): Pair<DatagramSocket, DatagramSocket> {
  * Pobiera strumień kamery po UDP (bez dekodowania obrazu) i co sekundę oddaje raport strat.
  * Działa do anulowania korutyny.
  */
-internal suspend fun measureRtpLoss(ip: String, path: String, user: String, pwd: String, onReport: (String) -> Unit): Unit =
+internal suspend fun measureRtpLoss(url: String, user: String, pwd: String, onReport: (String) -> Unit): Unit =
     withContext<Unit>(Dispatchers.IO) {
-        val url = "rtsp://$ip:554/$path"
+        val address = java.net.URI(url)
+        val ip = address.host ?: error("Nieprawidłowy adres strumienia.")
         val tcp = Socket()
         var sockets: Pair<DatagramSocket, DatagramSocket>? = null
         var rtsp: Rtsp? = null
         try {
-            tcp.connect(InetSocketAddress(ip, 554), 5000)
+            tcp.connect(InetSocketAddress(ip, if (address.port > 0) address.port else 554), 5000)
             tcp.soTimeout = 5000
             val client = Rtsp(tcp, user, pwd)
             val describe = client.request("DESCRIBE", url, listOf("Accept: application/sdp"))

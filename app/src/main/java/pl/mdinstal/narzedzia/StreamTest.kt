@@ -18,6 +18,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -47,11 +48,16 @@ import org.videolan.libvlc.util.VLCVideoLayout
  * Jedna próba logowania na każde „Start” — po błędzie nie ponawiamy, żeby nie zablokować kamery.
  */
 @Composable
-fun StreamTestScreen(ip: String, model: String, onBack: () -> Unit) {
+fun StreamTestScreen(ip: String, model: String, onBack: () -> Unit, fixedUrl: String? = null) {
     val ctx = LocalContext.current
     val view = LocalView.current
     val cs = MaterialTheme.colorScheme
-    val creds = remember { Prefs.camCreds(ctx) }
+    var creds by remember { mutableStateOf(Prefs.camCredsFor(ctx, ip)) }
+    var login by remember { mutableStateOf<CamLogin?>(null) }
+    var asking by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    // co zrobić po wpisaniu hasła: true = pomiar strat, false = podgląd
+    var wantLoss by remember { mutableStateOf(false) }
     val maxCh = remember { nvrChannels(model) }
     var channel by remember { mutableIntStateOf(1) }
     var main by remember { mutableStateOf(true) }
@@ -71,6 +77,12 @@ fun StreamTestScreen(ip: String, model: String, onBack: () -> Unit) {
             if (e.type == MediaPlayer.Event.EncounteredError) {
                 error = "Nie udało się odtworzyć strumienia (login, hasło, kodek albo transport). Nie ponawiam automatycznie."
                 running = false
+                wantLoss = false
+                failed = true
+                asking = true
+            } else if (e.type == MediaPlayer.Event.Playing) {
+                login?.save(ctx, ip)
+                login = null
             } else if (e.type == MediaPlayer.Event.EndReached) {
                 error = "Kamera zakończyła strumień."
                 running = false
@@ -91,7 +103,7 @@ fun StreamTestScreen(ip: String, model: String, onBack: () -> Unit) {
         onDispose { view.keepScreenOn = false }
     }
 
-    fun streamPath() = "Streaming/Channels/$channel" + (if (main) "01" else "02")
+    fun streamUrl() = fixedUrl ?: ("rtsp://$ip:554/Streaming/Channels/$channel" + (if (main) "01" else "02"))
 
     fun start() {
         val c = creds ?: return
@@ -100,7 +112,7 @@ fun StreamTestScreen(ip: String, model: String, onBack: () -> Unit) {
         lossReport = ""
         player.stop()
         media?.release()
-        val m = Media(vlc, Uri.parse("rtsp://$ip:554/${streamPath()}"))
+        val m = Media(vlc, Uri.parse(streamUrl()))
         m.addOption(":rtsp-user=${c.first}")
         m.addOption(":rtsp-pwd=${c.second}")
         if (!udp) m.addOption(":rtsp-tcp")
@@ -160,12 +172,18 @@ fun StreamTestScreen(ip: String, model: String, onBack: () -> Unit) {
         val c = creds
         if (!measuring || c == null) return@LaunchedEffect
         try {
-            measureRtpLoss(ip, streamPath(), c.first, c.second) { lossReport = it }
+            measureRtpLoss(streamUrl(), c.first, c.second) {
+                // pierwszy raport oznacza, że kamera przyjęła logowanie
+                login?.save(ctx, ip)
+                login = null
+                lossReport = it
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             error = e.message ?: "Pomiar nie powiódł się."
             measuring = false
+            if (error.contains("odrzuciła")) { wantLoss = true; failed = true; asking = true }
         }
     }
 
@@ -180,39 +198,57 @@ fun StreamTestScreen(ip: String, model: String, onBack: () -> Unit) {
                 modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (fixedUrl == null) {
                 FilterChip(selected = main, enabled = !running && !measuring, onClick = { main = true }, label = { Text("Główny") })
                 FilterChip(selected = !main, enabled = !running && !measuring, onClick = { main = false }, label = { Text("Pomocniczy") })
+                }
                 FilterChip(selected = udp, enabled = !running && !measuring, onClick = { udp = true }, label = { Text("UDP") })
                 FilterChip(selected = !udp, enabled = !running && !measuring, onClick = { udp = false }, label = { Text("TCP") })
             }
-            if (maxCh > 1) {
+            if (maxCh > 1 && fixedUrl == null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(enabled = !running && !measuring && channel > 1, onClick = { channel-- }) { Text("−") }
                     Text("Kanał $channel z $maxCh", color = cs.onSurface)
                     OutlinedButton(enabled = !running && !measuring && channel < maxCh, onClick = { channel++ }) { Text("+") }
                 }
             }
-            if (creds == null) SubText("Najpierw zapisz login i hasło: Ustawienia → Konta i integracje → Kamery.")
-            Button(enabled = creds != null && !measuring, onClick = { if (running) running = false else start() }, modifier = Modifier.fillMaxWidth()) {
+            Button(enabled = !measuring, onClick = {
+                if (running) running = false
+                else if (creds == null) { wantLoss = false; failed = false; asking = true }
+                else start()
+            }, modifier = Modifier.fillMaxWidth()) {
                 Text(if (running) "Stop" else "Start")
             }
-            OutlinedButton(enabled = creds != null && !running, onClick = {
-                if (!measuring) { error = ""; report = ""; lossReport = "" }
-                measuring = !measuring
+            OutlinedButton(enabled = !running, onClick = {
+                if (creds == null) { wantLoss = true; failed = false; asking = true }
+                else {
+                    if (!measuring) { error = ""; report = ""; lossReport = "" }
+                    measuring = !measuring
+                }
             }, modifier = Modifier.fillMaxWidth()) { Text(if (measuring) "Zakończ pomiar" else "Zmierz straty pakietów (UDP)") }
             if (error.isNotEmpty()) Text(error, fontSize = 13.sp, color = cs.error)
+            if (!running && !measuring) TextButton(onClick = { failed = false; wantLoss = false; asking = true }) { Text("Inny login i hasło") }
             val result = lossReport.ifEmpty { report }
             if (result.isNotEmpty()) {
                 AppCard(Modifier.fillMaxWidth()) { Text(result, Modifier.padding(16.dp), color = cs.onSurface) }
                 if (!running && !measuring) OutlinedButton(onClick = {
                     val kind = if (lossReport.isNotEmpty()) "Pomiar strat UDP" else "Test obrazu"
                     val transport = if (lossReport.isNotEmpty()) "" else ", " + (if (udp) "UDP" else "TCP")
-                    val head = "$kind $ip $model, kanał $channel, strumień " + (if (main) "główny" else "pomocniczy") + transport + "\n"
+                    val which = if (fixedUrl != null) "" else ", kanał $channel, strumień " + (if (main) "główny" else "pomocniczy")
+                    val head = "$kind $ip $model$which$transport\n"
                     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, head + result)
                     ctx.startActivity(Intent.createChooser(send, "Udostępnij wynik"))
                 }, modifier = Modifier.fillMaxWidth()) { Text("Udostępnij wynik") }
             }
             SubText("Płynność oceniaj po wyświetlanych FPS (porównaj z ustawieniem kamery); „Klatki zgubione” przy niektórych urządzeniach zawyżają braki. Liczniki podglądu nie pokazują pakietów zgubionych po UDP. Do tego służy „Zmierz straty pakietów”: pobiera strumień bez wyświetlania obrazu i liczy braki na drodze kamera–telefon.")
         }
+    }
+
+    if (asking) CamLoginDialog(ip, failed, onDismiss = { asking = false }) {
+        login = it
+        creds = it.creds
+        asking = false
+        error = ""
+        if (wantLoss) { report = ""; lossReport = ""; measuring = true } else start()
     }
 }
