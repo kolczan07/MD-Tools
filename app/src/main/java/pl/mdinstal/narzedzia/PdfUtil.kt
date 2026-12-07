@@ -43,14 +43,14 @@ object PdfUtil {
             ProtocolDraw.drawPage(ctx, it, FormStore.protocol.toMap())
         }
 
-    fun share(ctx: Context, file: File) {
+    fun share(ctx: Context, file: File, mime: String = "application/pdf", title: String = "Udostępnij PDF") {
         val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
         val i = Intent(Intent.ACTION_SEND).apply {
-            type = "application/pdf"
+            type = mime
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        ctx.startActivity(Intent.createChooser(i, "Udostępnij PDF").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        ctx.startActivity(Intent.createChooser(i, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     /** Systemowe okno drukowania (zawiera też "Zapisz jako PDF"). */

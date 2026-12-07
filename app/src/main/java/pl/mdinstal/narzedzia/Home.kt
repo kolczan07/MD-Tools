@@ -60,7 +60,7 @@ private val tools = listOf(
     Tile("✉️", "Poczta", "Gmail i konta IMAP", Screen.Mail),
     Tile("🔧", "Iglutech Service", "Lista pomp, status Online, wejście do portalu", null, R.drawable.logo_iglu_tile, logoWide = false),
     Tile("🏬", "Asaj", "Dokumenty WZ (PDF), limit kredytowy", Screen.Asaj, R.drawable.logo_asaj),
-    Tile("📶", "Sieć", "Speedtest, Skaner WiFi, Skaner LAN", Screen.Network),
+    Tile("🧰", "Narzędzia", "Sieć, Sonometr, Poziomica", Screen.Tools),
     Tile("⛅", "Pogoda", "Prognoza 7-dniowa i godzinowa", Screen.Weather)
 )
 

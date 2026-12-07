@@ -68,4 +68,37 @@ class LogicTest {
         val raw = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n"
         assertEquals(200 to "abcde", parseHttp(raw.toByteArray()))
     }
+
+    @Test fun spectrumFindsSineAndLevel() {
+        val rate = 44100
+        // Sinus 1 kHz o amplitudzie 0,5: wartość skuteczna ok. -9 dBFS, A-ważenie przy 1 kHz ok. 0 dB.
+        val x = FloatArray(4096) { (0.5 * kotlin.math.sin(2 * Math.PI * 1000.0 * it / rate)).toFloat() }
+        val r = analyzeSound(x, rate)
+        assertEquals(1000.0, r.peakHz, 6.0)
+        assertEquals(-9.03, r.dbaFs, 0.2)
+        assertEquals(-9.03, r.dbzFs, 0.2)
+    }
+
+    @Test fun levelAngles() {
+        val flat = levelReading(0f, 0f, 9.81f)
+        assertTrue(flat.flat)
+        assertEquals(0.0, flat.x, 0.01)
+        val edge = levelReading(9.81f, 0.0f, 0f)
+        assertFalse(edge.flat)
+        assertEquals(1, edge.quadrant)
+        assertEquals(0.0, edge.edge, 0.01)
+        assertEquals(5.0, levelReading(0.855f, 9.773f, 0f).edge, 0.05)
+    }
+
+    @Test fun soundLogReport() {
+        val log = SoundLog(frameMs = 250.0)
+        listOf(-50.0, -50.0, -40.0).forEach { log.add(it, doubleArrayOf(it, -120.0)) }
+        val r = log.report(94, true, 44.0, 48.0, 54.0)
+        assertEquals(2, r.points.size)
+        assertEquals(44.0, r.points[0].avg, 0.01)
+        assertEquals(54.0, r.points[1].max, 0.01)
+        assertEquals(0.75, r.seconds, 0.001)
+        assertEquals(54.0, r.bandMax[0], 0.01)
+        assertTrue(r.bandAvg[1].isNaN())
+    }
 }
