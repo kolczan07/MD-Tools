@@ -623,12 +623,12 @@ fun PumpDetailScreen(pump: Pump, onBack: () -> Unit, onOpenPortal: () -> Unit) {
             }
         }
 
-        AppScaffold(pump.serial, onBack, onRefresh = { reload++ }, refreshing = loading) { pad ->
+        AppScaffold(pump.serial, onBack, onRefresh = { reload++ }, refreshing = loading, showTopBar = false) { pad ->
             Column(
                 Modifier
                     .fillMaxSize()
                     .padding(pad)
-                    .padding(horizontal = 16.dp)
+                    .padding(start = 16.dp, end = 16.dp, top = 8.dp)
             ) {
                 val d = detail
                 when {
@@ -821,7 +821,8 @@ private fun DetailBody(
         if (q.isNotEmpty()) groups.flatMap { it.second }.filter { matchesQuery(it, q) }
         else groups.firstOrNull { it.first == active }?.second.orEmpty()
 
-    var expanded by remember { mutableStateOf(Prefs.pumpCardExpanded(ctx)) }
+    // Karta z numerem seryjnym jest zwinięta przy każdym wejściu.
+    var expanded by remember(pump.serial) { mutableStateOf(false) }
 
     LazyColumn(Modifier.fillMaxSize()) {
         item {
@@ -835,7 +836,6 @@ private fun DetailBody(
                     Row(
                         Modifier.fillMaxWidth().clickable {
                             expanded = !expanded
-                            Prefs.setPumpCardExpanded(ctx, expanded)
                         },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1258,7 +1258,7 @@ private fun PumpSummaryCard(pump: Pump, d: Detail, current: Map<String, Any?>) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             @Composable
@@ -1271,7 +1271,11 @@ private fun PumpSummaryCard(pump: Pump, d: Detail, current: Map<String, Any?>) {
             stat("COP", cop?.let { String.format(Locale.US, "%.2f", it) } ?: "—", 0.8f)
             stat("Używając", used?.let { String.format(Locale.US, "%.2f kW", it) } ?: "—", 1.15f)
             stat("Produkując", prod?.let { String.format(Locale.US, "%.2f kW", it) } ?: "—", 1.2f)
-            stat("Status", status, 1.35f)
+        }
+        // Status w osobnym wierszu na całą szerokość, żeby długie nazwy nie łamały się w środku słowa.
+        Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 14.dp)) {
+            Text("Status", fontSize = 14.sp, color = cs.onSurface)
+            Text(status, fontSize = 18.sp, fontWeight = FontWeight.Medium, color = cs.onSurface)
         }
     }
 }

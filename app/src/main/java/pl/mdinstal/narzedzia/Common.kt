@@ -66,13 +66,15 @@ fun AppScaffold(
     onRefresh: (() -> Unit)? = null,
     /** Czy odświeżanie jeszcze trwa (spinner zostaje, dopóki true). Bez tego spinner znika po chwili. */
     refreshing: Boolean? = null,
+    /** false = bez górnego paska (wraca się gestem lub przyciskiem systemowym). */
+    showTopBar: Boolean = true,
     content: @Composable (PaddingValues) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     Scaffold(
         containerColor = cs.background,
         topBar = {
-            TopAppBar(
+            if (showTopBar) TopAppBar(
                 title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
