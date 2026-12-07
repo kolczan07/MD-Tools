@@ -120,4 +120,14 @@ class LogicTest {
         assertEquals("23", changed[0].otherValue)
         assertFalse(changed[0].pending)
     }
+
+    @Test fun writeLogKeeps24Hours() {
+        val h = 3_600_000L
+        val e = WriteEntry(0L, "A", "IndoorSP", "21")
+        assertEquals(listOf(e), recentWrites(listOf(e), 23 * h))
+        assertTrue(recentWrites(listOf(e), 24 * h).isEmpty())
+        val changed = e.copy(otherValue = "23", otherAt = 10 * h)
+        assertEquals(listOf(changed), recentWrites(listOf(changed), 33 * h))
+        assertTrue(recentWrites(listOf(changed), 34 * h).isEmpty())
+    }
 }

@@ -80,7 +80,13 @@ fun checkWrites(
     }
 }
 
-/** Dziennik w pamięci aplikacji (ostatnie 300 wpisów). */
+private const val KEEP_MS = 24 * 60 * 60 * 1000L
+
+/** Wpis znika 24 h po zmianie; zauważona później inna wartość liczy te 24 h od nowa. */
+fun recentWrites(entries: List<WriteEntry>, now: Long): List<WriteEntry> =
+    entries.filter { now - maxOf(it.time, it.otherAt) < KEEP_MS }
+
+/** Dziennik w pamięci aplikacji (ostatnie 24 h, najwyżej 300 wpisów). */
 object WriteLog {
     private const val PREFS = "iglu_writes"
     private const val KEY = "log"
@@ -90,13 +96,14 @@ object WriteLog {
 
     private fun all(ctx: Context): List<WriteEntry> = try {
         val a = JSONArray(prefs(ctx).getString(KEY, "[]"))
-        (0 until a.length()).map { i ->
+        val saved = (0 until a.length()).map { i ->
             val o = a.getJSONObject(i)
             WriteEntry(
                 o.getLong("t"), o.getString("s"), o.getString("k"), o.getString("v"), o.optString("r"),
                 o.optBoolean("c"), o.optLong("ok"), o.optString("ov"), o.optLong("oa")
             )
         }
+        recentWrites(saved, System.currentTimeMillis())
     } catch (e: Exception) {
         emptyList()
     }
@@ -159,7 +166,7 @@ fun WriteLogDialog(serial: String, entries: List<WriteEntry>, onDismiss: () -> U
         title = { Text("Dziennik zapisów") },
         text = {
             Column(Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
-                SubText("Tylko zmiany z tego telefonu. Godzina potwierdzenia to chwila odczytu w aplikacji.", Modifier.padding(bottom = 8.dp))
+                SubText("Zmiany z tego telefonu z ostatnich 24 godzin. Godzina potwierdzenia to chwila odczytu w aplikacji.", Modifier.padding(bottom = 8.dp))
                 if (rows.isEmpty()) Text("Brak zapisów dla tej pompy.")
                 rows.forEach { (head, key, status) ->
                     Column(Modifier.padding(bottom = 10.dp)) {
