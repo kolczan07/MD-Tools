@@ -117,7 +117,7 @@ private class Param(
     val raw: String = ""
 )
 
-private class Detail(
+private data class Detail(
     val title: String,
     val sw: String,
     val sbc: String,
@@ -211,7 +211,7 @@ private fun decimals(scale: Double): Int = when {
 private fun valueText(v: Any?, p: Param): String {
     if (v == null) return "—"
     val raw = v.toString()
-    p.range[raw]?.trim()?.let { return it }
+    p.range[raw]?.let { return ParamNames.option(it) }
     if (v is Boolean) return if (v) "☑ Tak" else "☐ Nie"
     if (p.valueType == "decimal" && v is Number) {
         return String.format(Locale.US, "%.${decimals(p.scale)}f", v.toDouble())
@@ -500,6 +500,57 @@ fun PumpDetailScreen(pump: Pump, onBack: () -> Unit, onOpenPortal: () -> Unit) {
     var snapshot by remember(pump.serial) { mutableStateOf(true) }
     val effective: Map<String, Any?> = remember(detail, live) { (detail?.current ?: emptyMap()) + live }
     val scope = rememberCoroutineScope()
+    var logVersion by remember(pump.serial) { mutableStateOf(0) }
+
+    // Każdy zapis trafia do dziennika: przed wysłaniem i z odpowiedzią serwera.
+    suspend fun send(keyword: String, value: Any, token: String, command: Boolean) {
+        val entry = WriteEntry(System.currentTimeMillis(), pump.serial, keyword, value.toString(), command = command)
+        WriteLog.add(ctxForFlags, entry)
+        logVersion++
+        try {
+            withContext(Dispatchers.IO) { IgluApi.setParam(pump.id, keyword, value, token) }
+            WriteLog.result(ctxForFlags, entry.time, "OK")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            WriteLog.result(ctxForFlags, entry.time, e.message ?: "nieznany błąd")
+            throw e
+        } finally {
+            logVersion++
+        }
+        // Stara ramka ze strumienia nie może przykrywać świeżego stanu tego parametru.
+        live = live - keyword
+    }
+
+    // Świeży stan z API porównujemy z dziennikiem.
+    LaunchedEffect(detail) {
+        val d = detail ?: return@LaunchedEffect
+        WriteLog.check(ctxForFlags, pump.serial, d.current, d.desired)
+        logVersion++
+    }
+    // Dopóki świeży zapis czeka na pompę, co 15 s (przez maks. 5 min) czytamy sam stan.
+    val waiting = remember(logVersion) {
+        WriteLog.list(ctxForFlags, pump.serial)
+            .firstOrNull { it.pending && System.currentTimeMillis() - it.time < 5 * 60_000L }?.time
+    }
+    LaunchedEffect(waiting, tokenOk) {
+        if (waiting == null || !tokenOk) return@LaunchedEffect
+        while (System.currentTimeMillis() - waiting < 5 * 60_000L) {
+            delay(15_000)
+            val token = IgluToken.token ?: break
+            try {
+                val st = withContext(Dispatchers.IO) { IgluApi.state(pump.id, token) }
+                val cur = toMap(st.optJSONObject("currentState"))
+                val des = toMap(st.optJSONObject("desiredState"))
+                detail = detail?.copy(current = cur, desired = des)
+                WriteLog.check(ctxForFlags, pump.serial, cur, des)
+                logVersion++
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+            }
+        }
+    }
 
     LaunchedEffect(reload, tokenOk) {
         snapshot = true
@@ -641,7 +692,7 @@ fun PumpDetailScreen(pump: Pump, onBack: () -> Unit, onOpenPortal: () -> Unit) {
                                     saveMsg = "Resetowanie błędu…"
                                     try {
                                         val v: Any = if (rp.valueType == "boolean") true else 1L
-                                        withContext(Dispatchers.IO) { IgluApi.setParam(pump.id, rp.keyword, v, token) }
+                                        send(rp.keyword, v, token, command = true)
                                         saveMsg = "Wysłano reset (${rp.keyword}). Stan pompy odświeży się za chwilę."
                                         delay(3000)
                                         reload++
@@ -664,7 +715,8 @@ fun PumpDetailScreen(pump: Pump, onBack: () -> Unit, onOpenPortal: () -> Unit) {
                         onTogglePause = { paused = !paused },
                         frames = frames,
                         chartSel = chartSel,
-                        onChartSel = { k, on -> chartSel = if (on) chartSel + k else chartSel - k }
+                        onChartSel = { k, on -> chartSel = if (on) chartSel + k else chartSel - k },
+                        logVersion = logVersion
                     )
                 }
             }
@@ -702,8 +754,8 @@ fun PumpDetailScreen(pump: Pump, onBack: () -> Unit, onOpenPortal: () -> Unit) {
                     scope.launch {
                         saveMsg = "Wysyłanie…"
                         try {
-                            withContext(Dispatchers.IO) { IgluApi.setParam(pump.id, ep.keyword, value, token) }
-                            saveMsg = "Wysłano: ${ep.keyword} = $value. Pompa zastosuje zmianę po chwili (zobacz „zadane”)."
+                            send(ep.keyword, value, token, command = false)
+                            saveMsg = "Wysłano: ${ParamNames.title(ep.keyword)} = ${valueText(value, ep)}. Status w dzienniku zapisów."
                             reload++
                         } catch (e: Exception) {
                             saveMsg = "Błąd zapisu: ${e.message}"
@@ -738,9 +790,20 @@ private fun DetailBody(
     onTogglePause: () -> Unit,
     frames: List<LiveFrame>,
     chartSel: Set<String>,
-    onChartSel: (String, Boolean) -> Unit
+    onChartSel: (String, Boolean) -> Unit,
+    logVersion: Int
 ) {
     val ctx = LocalContext.current
+    val entries = remember(logVersion) { WriteLog.list(ctx, pump.serial) }
+    // Najnowszy zapis każdego parametru (do statusu pod polem).
+    val lastWrite = entries.distinctBy { it.keyword }.associateBy { it.keyword }
+    var showLog by remember { mutableStateOf(false) }
+    if (showLog) WriteLogDialog(pump.serial, entries) { showLog = false }
+    // Wartości zadane na serwerze, których pompa jeszcze nie ma (także zmienione z przeglądarki).
+    val unconfirmed = d.params.filter {
+        canEdit(it) && d.desired[it.keyword] != null && d.current[it.keyword] != null &&
+            !sameParamValue(d.desired[it.keyword], d.current[it.keyword])
+    }
     val q = query.trim().lowercase()
     val groups = remember(d, current.size) {
         d.params
@@ -755,7 +818,7 @@ private fun DetailBody(
         ?: groups.firstOrNull { it.first == "UserSettings" }?.first
         ?: groups.firstOrNull()?.first
     val shown: List<Param> =
-        if (q.isNotEmpty()) groups.flatMap { it.second }.filter { it.keyword.lowercase().contains(q) }
+        if (q.isNotEmpty()) groups.flatMap { it.second }.filter { matchesQuery(it, q) }
         else groups.firstOrNull { it.first == active }?.second.orEmpty()
 
     var expanded by remember { mutableStateOf(Prefs.pumpCardExpanded(ctx)) }
@@ -832,6 +895,17 @@ private fun DetailBody(
                             Button(enabled = !loading, onClick = onRefresh) { Text(if (loading) "Odświeżanie…" else "Odśwież") }
                             TextButton(onClick = onOpenPortal) { Text("Otwórz w portalu") }
                         }
+                        TextButton(onClick = { showLog = true }) { Text("Dziennik zapisów (${entries.size})") }
+                    }
+                }
+            }
+        }
+        if (unconfirmed.isNotEmpty()) item {
+            AppCard(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Niepotwierdzone przez pompę: ${unconfirmed.size}", fontWeight = FontWeight.Bold, color = Color(0xFFF59E0B))
+                    unconfirmed.take(6).forEach {
+                        SubText("${ParamNames.title(it.keyword)}: zadane ${valueText(d.desired[it.keyword], it)}, jest ${valueText(d.current[it.keyword], it)}")
                     }
                 }
             }
@@ -892,7 +966,7 @@ private fun DetailBody(
             }
             val avail = frames.flatMap { it.values.keys }.toSet()
             val list = d.params
-                .filter { it.keyword in avail && (q.isEmpty() || it.keyword.lowercase().contains(q)) }
+                .filter { it.keyword in avail && (q.isEmpty() || matchesQuery(it, q)) }
                 .sortedWith(compareBy({ it.groupOrder }, { it.order }))
             items(list, key = { "f_" + it.keyword }) { p ->
                 Row(
@@ -902,7 +976,7 @@ private fun DetailBody(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Checkbox(checked = p.keyword in chartSel, onCheckedChange = { onChartSel(p.keyword, it) })
-                    Text(p.keyword + if (p.units.isNotBlank()) " (${p.units})" else "", fontSize = 15.sp)
+                    Text(ParamNames.title(p.keyword) + if (p.units.isNotBlank()) " (${p.units})" else "", fontSize = 15.sp)
                 }
             }
         } else if (q.isEmpty()) {
@@ -923,7 +997,7 @@ private fun DetailBody(
                             modifier = Modifier.clickable { selected = name }
                         ) {
                             Text(
-                                "$name (${list.size})",
+                                "${ParamNames.group(name)} (${list.size})",
                                 fontSize = 14.sp,
                                 fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
                                 color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -935,7 +1009,7 @@ private fun DetailBody(
             }
             item {
                 Text(
-                    (active ?: "").uppercase(),
+                    ParamNames.group(active ?: "").uppercase(),
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp,
                     letterSpacing = 0.6.sp,
@@ -946,7 +1020,7 @@ private fun DetailBody(
         }
         if (!liveMode) items(shown, key = { "p_" + it.keyword }) { p ->
             val editable = editMode && canEdit(p)
-            FieldRow(p, current[p.keyword], d.desired[p.keyword], editable, locked = editMode && p.access == "RW" && !editable) { onEdit(p) }
+            FieldRow(p, current[p.keyword], d.desired[p.keyword], lastWrite[p.keyword], editable, locked = editMode && p.access == "RW" && !editable) { onEdit(p) }
         }
     }
 }
@@ -1216,7 +1290,7 @@ private fun LiveChart(p: Param, frames: List<LiveFrame>) {
     ) {
         Column(Modifier.padding(12.dp)) {
             Text(
-                p.keyword + if (p.units.isNotBlank()) " (${p.units})" else "",
+                ParamNames.title(p.keyword) + if (p.units.isNotBlank()) " (${p.units})" else "",
                 fontWeight = FontWeight.Bold,
                 fontSize = 15.sp
             )
@@ -1288,7 +1362,7 @@ private fun LiveChart(p: Param, frames: List<LiveFrame>) {
 
 /** Jeden parametr jako wiersz: nazwa z jednostką po lewej, wartość po prawej (z ✎, gdy da się edytować). */
 @Composable
-private fun FieldRow(p: Param, cur: Any?, des: Any?, editable: Boolean, locked: Boolean, onEdit: () -> Unit) {
+private fun FieldRow(p: Param, cur: Any?, des: Any?, write: WriteEntry?, editable: Boolean, locked: Boolean, onEdit: () -> Unit) {
     val readOnly = p.access == "R"
     val cs = MaterialTheme.colorScheme
     AppCard(
@@ -1301,10 +1375,15 @@ private fun FieldRow(p: Param, cur: Any?, des: Any?, editable: Boolean, locked: 
         Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    p.keyword + if (p.units.isNotBlank()) " (${p.units})" else "",
+                    ParamNames.title(p.keyword) + if (p.units.isNotBlank()) " (${p.units})" else "",
                     fontSize = 14.sp,
                     color = cs.onSurface
                 )
+                if (ParamNames.of(p.keyword) != null) Text(p.keyword, fontSize = 11.sp, color = cs.onSurfaceVariant)
+                if (write != null && !write.command) {
+                    if (write.pending) Text("czeka na pompę", fontSize = 12.sp, color = Color(0xFFF59E0B))
+                    else if (write.confirmedAt > 0L && write.otherAt == 0L) Text("potwierdzone", fontSize = 12.sp, color = Color(0xFF2E9E4F))
+                }
                 if (readOnly) SubText("tylko odczyt")
                 if (locked) SubText("harmonogram: edycja wyłączona")
                 // Gdy zadana wartość różni się od aktualnej, pokazujemy ją pod spodem.
@@ -1312,18 +1391,28 @@ private fun FieldRow(p: Param, cur: Any?, des: Any?, editable: Boolean, locked: 
                     SubText("zadane: ${valueText(des, p)}")
                 }
             }
-            Text(
-                valueText(cur, p),
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.End,
-                color = if (readOnly) cs.onSurfaceVariant else cs.onSurface,
-                modifier = Modifier.padding(start = 12.dp).widthIn(max = 170.dp)
-            )
+            if (isYesNo(p) && cur is Boolean) {
+                // Przełącznik tylko otwiera potwierdzenie; stan zmienia się po odczycie z pompy.
+                Switch(
+                    checked = cur,
+                    enabled = editable,
+                    onCheckedChange = { onEdit() },
+                    modifier = Modifier.padding(start = 12.dp)
+                )
+            } else {
+                Text(
+                    valueText(cur, p),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.End,
+                    color = if (readOnly) cs.onSurfaceVariant else cs.onSurface,
+                    modifier = Modifier.padding(start = 12.dp).widthIn(max = 170.dp)
+                )
+            }
             if (p.inputType == "Select") {
                 Text(" ▾", fontSize = 16.sp, color = cs.onSurfaceVariant)
             }
-            if (editable) {
+            if (editable && !(isYesNo(p) && cur is Boolean)) {
                 Text("  ✎", fontSize = 16.sp, color = cs.primary)
             }
         }
@@ -1405,7 +1494,7 @@ private fun FaultCard(d: Detail, current: Map<String, Any?>, saveMsg: String?, o
             } else {
                 allLines.forEach { (k, v) ->
                     Column {
-                        Text(v, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                        Text(if (current[k] is Boolean) ParamNames.title(k) else v, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                         SubText(if (current[k] != null) k + " = " + current[k].toString() else k)
                     }
                 }
@@ -1454,6 +1543,13 @@ private fun isSchedule(p: Param): Boolean = p.keyword.startsWith("Schedule")
  */
 private fun canEdit(p: Param): Boolean = p.access == "RW" && !isSchedule(p)
 
+/** Parametr logiczny typu Tak/Nie (nie lista typu "Krzywa 1 / Krzywa 2"). */
+private fun isYesNo(p: Param): Boolean = p.valueType == "boolean" &&
+    p.range.values.all { it.trim().lowercase() in setOf("yes", "no", "true", "false", "on", "off", "tak", "nie", "") }
+
+private fun matchesQuery(p: Param, q: String): Boolean =
+    p.keyword.lowercase().contains(q) || ParamNames.of(p.keyword)?.lowercase()?.contains(q) == true
+
 private fun sameValue(a: Any?, b: Any?): Boolean {
     if (a == null || b == null) return a == b
     if (a is Number && b is Number) return a.toDouble() == b.toDouble()
@@ -1471,12 +1567,14 @@ private fun numberOut(d: Double): Any = if (d == Math.floor(d) && Math.abs(d) < 
 private fun EditDialog(p: Param, current: Any?, onDismiss: () -> Unit, onSave: (Any) -> Unit) {
     val isBool = p.valueType == "boolean"
     val options: List<Pair<String, String>> = when {
-        p.range.isNotEmpty() -> p.range.entries.map { it.key to it.value.trim() }
+        p.range.isNotEmpty() -> p.range.entries.map { it.key to ParamNames.option(it.value) }
         isBool -> listOf("true" to "Tak", "false" to "Nie")
         else -> emptyList()
     }
     var text by remember { mutableStateOf(current?.toString().orEmpty()) }
-    var choice by remember { mutableStateOf(current?.toString()) }
+    // Dla przełącznika od razu proponujemy stan przeciwny; zostaje samo potwierdzenie.
+    val toggle = isYesNo(p) && current is Boolean
+    var choice by remember { mutableStateOf(if (toggle) (current != true).toString() else current?.toString()) }
 
     val limit = ParamLimits.MIN_MAX[p.keyword]
     val parsed = text.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() }
@@ -1493,11 +1591,14 @@ private fun EditDialog(p: Param, current: Any?, onDismiss: () -> Unit, onSave: (
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(p.keyword + if (p.units.isNotBlank()) " (${p.units})" else "") },
+        title = { Text(ParamNames.title(p.keyword) + if (p.units.isNotBlank()) " (${p.units})" else "") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SubText(p.keyword)
                 Text("Aktualnie: ${valueText(current, p)}", fontSize = 14.sp)
-                if (options.isNotEmpty()) {
+                if (toggle) {
+                    Text(if (current == true) "Wyłączyć?" else "Włączyć?", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                } else if (options.isNotEmpty()) {
                     options.forEach { (v, label) ->
                         Row(
                             Modifier

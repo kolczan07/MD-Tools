@@ -101,4 +101,23 @@ class LogicTest {
         assertEquals(54.0, r.bandMax[0], 0.01)
         assertTrue(r.bandAvg[1].isNaN())
     }
+
+    @Test fun paramNames() {
+        assertEquals("Zbiornik buforowy zainstalowany", ParamNames.of("BufferTank"))
+        assertEquals("Krzywa grzewcza przy -20°C", ParamNames.of("HeatingCurve-20"))
+        assertEquals("XYZ", ParamNames.title("XYZ"))
+    }
+
+    @Test fun writeConfirmation() {
+        val e = listOf(WriteEntry(0L, "A", "IndoorSP", "21"))
+        val wait = checkWrites(e, "A", mapOf("IndoorSP" to 20), mapOf("IndoorSP" to 21), 1_000L)
+        assertTrue(wait[0].pending)
+        val ok = checkWrites(wait, "A", mapOf("IndoorSP" to 21.0), emptyMap(), 2_000L)
+        assertEquals(2_000L, ok[0].confirmedAt)
+        val later = checkWrites(ok, "A", mapOf("IndoorSP" to 22), emptyMap(), 3_000L)
+        assertEquals("22", later[0].otherValue)
+        val changed = checkWrites(e, "A", mapOf("IndoorSP" to 20), mapOf("IndoorSP" to 23), 120_000L)
+        assertEquals("23", changed[0].otherValue)
+        assertFalse(changed[0].pending)
+    }
 }
