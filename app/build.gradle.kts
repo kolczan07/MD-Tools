@@ -45,8 +45,9 @@ android {
             if (ksFile.exists()) signingConfig = signingConfigs.getByName("release")
         }
         release {
-            // R8 usuwa nieużywany kod (mniejszy APK); bez zaciemniania nazw — patrz proguard-rules.pro.
-            isMinifyEnabled = true
+            // R8 wyłączony: wydanie v5.8 ze zmniejszonym kodem nie uruchamiało się na telefonie.
+            // Przed ponownym włączeniem przetestować APK release na urządzeniu.
+            isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("release")
         }
