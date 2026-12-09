@@ -193,14 +193,65 @@ object GmailApi {
         ""
     }
 
-    private fun exec(token: String, b: Request.Builder): String {
-        http.newCall(b.header("Authorization", "Bearer $token").build()).execute().use { r ->
-            val body = r.body?.string() ?: ""
-            if (r.code == 401) throw MailUnauthorized()
-            if (!r.isSuccessful) throw IOException("Gmail (HTTP ${r.code}) ${errText(body)}".trim())
-            return body
+    /** Limit Gmaila to 250 jednostek/min na użytkownika — trzymamy się niżej, żeby nie dostać HTTP 403 (quota exceeded). */
+    private const val BUDGET = 200
+    private val spent = ArrayDeque<Pair<Long, Int>>()
+
+    private fun cost(method: String, path: String): Int = when {
+        path.endsWith("/profile") || path.contains("/labels/") -> 1
+        path.endsWith("/history") -> 2
+        path.endsWith("/messages/send") -> 100
+        path.endsWith("/batchDelete") -> 50
+        path.contains("/threads") -> 10
+        path.endsWith("/drafts") && method == "POST" -> 10
+        method == "DELETE" -> 10
+        else -> 5
+    }
+
+    /** Czeka, aż w oknie ostatnich 60 s zmieści się zapytanie o podanym koszcie. */
+    private fun throttle(units: Int) {
+        while (true) {
+            var wait = 0L
+            synchronized(spent) {
+                val now = System.currentTimeMillis()
+                while (spent.isNotEmpty() && now - spent.first().first > 60_000L) spent.removeFirst()
+                if (spent.isEmpty() || spent.sumOf { it.second } + units <= BUDGET) {
+                    spent.addLast(now to units)
+                    return
+                }
+                wait = 60_000L - (now - spent.first().first) + 50L
+            }
+            Thread.sleep(wait.coerceIn(100L, 60_000L))
         }
     }
+
+    private fun exec(token: String, b: Request.Builder): String {
+        val req = b.header("Authorization", "Bearer $token").build()
+        var attempt = 0
+        while (true) {
+            throttle(cost(req.method, req.url.encodedPath))
+            var retryMs = -1L
+            http.newCall(req).execute().use { r ->
+                val body = r.body?.string() ?: ""
+                if (r.code == 401) throw MailUnauthorized()
+                val limited = r.code == 429 ||
+                    (r.code == 403 && (body.contains("quota", true) || body.contains("rateLimit", true)))
+                if (limited && attempt < 4) {
+                    val ra = (r.header("Retry-After")?.toLongOrNull() ?: 0L) * 1000L
+                    retryMs = maxOf(ra, 5_000L * (attempt + 1))
+                } else {
+                    if (!r.isSuccessful) throw IOException("Gmail (HTTP ${r.code}) ${errText(body)}".trim())
+                    return body
+                }
+            }
+            attempt++
+            Thread.sleep(retryMs)
+        }
+    }
+
+    /** Ostatnio widziany historyId wątku z listy (id wątku → historyId) oraz gotowe wiersze (etykieta:id → historyId + wiersz). */
+    private val threadHistory = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val rowCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, MailRow>>()
 
     fun listThreads(token: String, label: String, pageToken: String?, query: String = ""): Pair<List<String>, String?> {
         val u = "$API/threads".toHttpUrl().newBuilder()
@@ -211,6 +262,11 @@ object GmailApi {
         if (!pageToken.isNullOrEmpty()) u.addQueryParameter("pageToken", pageToken)
         val j = JSONObject(exec(token, Request.Builder().url(u.build())))
         val arr = j.optJSONArray("threads") ?: JSONArray()
+        for (i in 0 until arr.length()) {
+            val t = arr.getJSONObject(i)
+            val h = t.optString("historyId")
+            if (h.isNotEmpty()) threadHistory[t.getString("id")] = h
+        }
         val ids = (0 until arr.length()).map { arr.getJSONObject(it).getString("id") }
         return ids to j.optString("nextPageToken").ifEmpty { null }
     }
@@ -274,8 +330,19 @@ object GmailApi {
     }
 
     suspend fun rows(token: String, ids: List<String>, label: String): List<MailRow> = coroutineScope {
-        val sem = Semaphore(6)
-        ids.map { id -> async(Dispatchers.IO) { sem.withPermit { threadRow(token, id, label) } } }.awaitAll()
+        val sem = Semaphore(3)
+        ids.map { id ->
+            async(Dispatchers.IO) {
+                val key = "$label:$id"
+                val hist = threadHistory[id]
+                val cached = rowCache[key]
+                if (hist != null && cached != null && cached.first == hist) {
+                    cached.second
+                } else {
+                    sem.withPermit { threadRow(token, id, label) }.also { if (hist != null) rowCache[key] = hist to it }
+                }
+            }
+        }.awaitAll()
     }
 
     private class Parsed {
@@ -436,7 +503,7 @@ object GmailApi {
             .build()
         val arr = JSONObject(exec(token, Request.Builder().url(u))).optJSONArray("messages") ?: JSONArray()
         val ids = (0 until arr.length()).map { arr.getJSONObject(it).getString("id") }
-        val sem = Semaphore(6)
+        val sem = Semaphore(3)
         ids.map { id ->
             async(Dispatchers.IO) {
                 sem.withPermit {
