@@ -193,8 +193,9 @@ object GmailApi {
         ""
     }
 
-    /** Limit Gmaila to 250 jednostek/min na użytkownika — trzymamy się niżej, żeby nie dostać HTTP 403 (quota exceeded). */
-    private const val BUDGET = 200
+    /** Limit Gmaila to 250 jednostek na SEKUNDĘ na użytkownika — trzymamy się niżej, żeby nie dostać HTTP 403 (quota exceeded). */
+    private const val BUDGET = 150
+    private const val WINDOW_MS = 1_000L
     private val spent = ArrayDeque<Pair<Long, Int>>()
 
     private fun cost(method: String, path: String): Int = when {
@@ -208,20 +209,20 @@ object GmailApi {
         else -> 5
     }
 
-    /** Czeka, aż w oknie ostatnich 60 s zmieści się zapytanie o podanym koszcie. */
+    /** Czeka, aż w oknie ostatniej sekundy zmieści się zapytanie o podanym koszcie. */
     private fun throttle(units: Int) {
         while (true) {
             var wait = 0L
             synchronized(spent) {
                 val now = System.currentTimeMillis()
-                while (spent.isNotEmpty() && now - spent.first().first > 60_000L) spent.removeFirst()
+                while (spent.isNotEmpty() && now - spent.first().first > WINDOW_MS) spent.removeFirst()
                 if (spent.isEmpty() || spent.sumOf { it.second } + units <= BUDGET) {
                     spent.addLast(now to units)
                     return
                 }
-                wait = 60_000L - (now - spent.first().first) + 50L
+                wait = WINDOW_MS - (now - spent.first().first) + 20L
             }
-            Thread.sleep(wait.coerceIn(100L, 60_000L))
+            Thread.sleep(wait.coerceIn(20L, WINDOW_MS))
         }
     }
 
