@@ -219,6 +219,7 @@ fun App(openMail: Boolean, onMailOpened: () -> Unit, openTarget: String?, onTarg
                 Screen.Network -> NetworkScreen(onBack = { back() }, onOpen = { go(it) })
                 Screen.Speedtest -> SpeedtestScreen(onBack = { back() })
                 Screen.Wifi -> WifiScreen(onBack = { back() })
+                Screen.WifiHeatmap -> WifiHeatmapScreen(onBack = { back() })
                 Screen.Lan -> LanScreen(onBack = { back() })
                 Screen.Ping -> PingScreen(onBack = { back() })
                 Screen.CamTest -> CamTestScreen(onBack = { back() })

@@ -112,6 +112,7 @@ fun NetworkScreen(onBack: () -> Unit, onOpen: (Screen) -> Unit) {
         Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             NetTile("Speedtest", "Prędkość internetu (FIREPROBE)") { onOpen(Screen.Speedtest) }
             NetTile("Skaner WiFi", "Spektrum, kanały i siła sygnału") { onOpen(Screen.Wifi) }
+            NetTile("Heatmapa WiFi", "Mapa zasięgu na rzucie: jedna sieć lub wszystkie") { onOpen(Screen.WifiHeatmap) }
             NetTile("Ping i trasa", "Ping, tracert i test utraty pakietów") { onOpen(Screen.Ping) }
             NetTile("Test kamer", "Ping wielu kamer naraz: straty i opóźnienia") { onOpen(Screen.CamTest) }
             NetTile("Skaner LAN", "Wykrywanie urządzeń w sieci lokalnej") { onOpen(Screen.Lan) }
