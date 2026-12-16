@@ -235,7 +235,14 @@ fun App(openMail: Boolean, onMailOpened: () -> Unit, openTarget: String?, onTarg
                     // Poczta zastępuje ekran kont, żeby „wstecz” wróciło tam, skąd użytkownik przyszedł.
                     onOpenMail = { back(); if (stack.last() != Screen.Mail) go(Screen.Mail) }
                 )
-                Screen.MailImap -> MailImapScreen(onBack = { back() })
+                Screen.MailImap -> MailImapScreen(
+                    onBack = { back() },
+                    onOpenMail = {
+                        back()
+                        if (stack.last() == Screen.MailAccounts) back()
+                        if (stack.last() != Screen.Mail) go(Screen.Mail)
+                    }
+                )
                 Screen.Sadp -> SadpScreen(onBack = { back() })
                 Screen.Weather -> WeatherScreen(onBack = { back() })
                 Screen.Iglutech -> IglutechScreen(onBack = { back() }, openSerial = pendingSerial)

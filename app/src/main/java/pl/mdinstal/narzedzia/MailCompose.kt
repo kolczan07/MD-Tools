@@ -645,15 +645,16 @@ fun MailComposeScreen(
                 Spacer(Modifier.width(8.dp))
                 Text("Dodaj załącznik", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = cs.primary)
             }
-            if (error.isNotEmpty()) {
-                Text(
-                    error,
-                    fontSize = 13.sp,
-                    color = cs.error,
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(cs.error.copy(alpha = 0.10f)).padding(12.dp)
-                )
-            }
         }
+    }
+
+    if (error.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { error = "" },
+            title = { Text("Uwaga") },
+            text = { Text(error) },
+            confirmButton = { TextButton(onClick = { error = "" }) { Text("OK") } }
+        )
     }
 
     if (askClose) {

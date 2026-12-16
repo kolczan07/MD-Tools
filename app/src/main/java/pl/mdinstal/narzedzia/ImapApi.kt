@@ -857,6 +857,29 @@ object ImapApi {
         return msg
     }
 
+    /**
+     * Łączy z SMTP na zapisanym porcie, a gdy się nie da (np. sieć komórkowa blokuje 25), próbuje 465 i 587.
+     * Błędne hasło przerywa od razu. Gdy żaden port nie działa, zgłaszamy błąd z zapisanego.
+     */
+    private fun connectSmtp(cfg: ImapCfg): javax.mail.Transport {
+        var first: Exception? = null
+        for ((port, sec) in listOf(cfg.smtpPort to cfg.smtpSec, 465 to "ssl", 587 to "starttls").distinct()) {
+            val proto = protoSmtp(sec)
+            val props = baseProps(proto, sec)
+            props["mail.$proto.auth"] = "true"
+            val tr = Session.getInstance(props).getTransport(proto)
+            try {
+                tr.connect(cfg.smtpHost, port, cfg.login, cfg.password)
+                return tr
+            } catch (e: Exception) {
+                try { tr.close() } catch (x: Exception) { }
+                if (e is AuthenticationFailedException) throw e
+                if (first == null) first = e
+            }
+        }
+        throw first!!
+    }
+
     /** Wysyła wiadomość przez SMTP i (jeśli włączono) zapisuje kopię w Wysłanych. [raw] to MIME w base64url z [buildRaw]. */
     fun send(ctx: Context, raw: String) {
         val msg = rawToMessage(ctx, raw)
@@ -864,12 +887,8 @@ object ImapApi {
         if (rcpt == null || rcpt.isEmpty()) throw IOException("Brak adresata.")
         guard {
             val cfg = ImapCfg.active(ctx)
-            val proto = protoSmtp(cfg.smtpSec)
-            val props = baseProps(proto, cfg.smtpSec)
-            props["mail.$proto.auth"] = "true"
-            val tr = Session.getInstance(props).getTransport(proto)
+            val tr = connectSmtp(cfg)
             try {
-                tr.connect(cfg.smtpHost, cfg.smtpPort, cfg.login, cfg.password)
                 tr.sendMessage(msg, rcpt)
             } finally {
                 try { tr.close() } catch (e: Exception) { }

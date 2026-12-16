@@ -301,7 +301,7 @@ fun MailAccountsScreen(onBack: () -> Unit, onOpenImap: () -> Unit, onOpenMail: (
 
 /** Dodawanie i edycja konta IMAP/SMTP. Hasło trafia do szyfrowanego magazynu. */
 @Composable
-fun MailImapScreen(onBack: () -> Unit) {
+fun MailImapScreen(onBack: () -> Unit, onOpenMail: () -> Unit) {
     val ctx = LocalContext.current
     val cs = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
@@ -412,6 +412,15 @@ fun MailImapScreen(onBack: () -> Unit) {
             SubText("Dane znajdziesz w ustawieniach skrzynki u dostawcy poczty (IMAP/SMTP). Hasło jest szyfrowane w pamięci telefonu. Dla Gmaila i niektórych innych serwisów potrzebne jest hasło aplikacji, a nie zwykłe hasło konta.")
 
             LabeledField("Adres e-mail:", email, { email = it }, keyboard = KeyboardType.Email)
+            // Gmail i Workspace: logowanie kontem Google, bez IMAP i haseł aplikacji (działa z weryfikacją dwuetapową).
+            OutlinedButton(
+                enabled = !busy && email.contains("@"),
+                onClick = {
+                    val err = MailAccounts.addGoogle(ctx, email)
+                    if (err == null) onOpenMail() else status = err
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("To konto Google? Zaloguj przez Google") }
             LabeledField("Nazwa nadawcy (opcjonalnie):", fromName, { fromName = it })
             LabeledField("Login (jeśli inny niż adres e-mail):", login, { login = it })
             LabeledField("Hasło:", pass, { pass = it }, password = true)
