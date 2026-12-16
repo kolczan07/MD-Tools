@@ -291,10 +291,22 @@ object Prefs {
         "Pozdrawiam,\n\nMD-INSTAL Marcin Kołak Daniel Ostolski s.c.\n08-112 Myrcha 13\nNIP: 8212683539\n" +
             "instalacje.md-instal.com\nMarcin: 517273620\nDaniel: 517944083"
 
-    /** Podpis zapisany w ustawieniach poczty, a jeśli go nie ma — domyślny z imieniem użytkownika. */
+    private fun signatureKey(c: Context) = "mail_signature_" + mailAccount(c).trim().lowercase()
+
+    /**
+     * Podpis aktywnego konta. Dopóki konto nie ma własnego: skrzynki md-instal.com dostają dotychczasowy wspólny
+     * (albo firmowy), a pozostałe samo „Pozdrawiam”, żeby nie podpisywać ich danymi innej firmy.
+     */
     fun mailSignature(c: Context): String =
-        (sp(c).getString("mail_signature", "") ?: "").ifBlank { defaultSignature() }
-    fun setMailSignature(c: Context, v: String) { sp(c).edit().putString("mail_signature", v).apply() }
+        (sp(c).getString(signatureKey(c), "") ?: "").ifBlank {
+            val account = mailAccount(c).trim()
+            if (account.isEmpty() || account.endsWith("@md-instal.com", ignoreCase = true)) {
+                (sp(c).getString("mail_signature", "") ?: "").ifBlank { defaultSignature() }
+            } else {
+                "Pozdrawiam"
+            }
+        }
+    fun setMailSignature(c: Context, v: String) { sp(c).edit().putString(signatureKey(c), v).apply() }
 
     fun mailNotify(c: Context): Boolean = sp(c).getBoolean("mail_notify", false)
     fun setMailNotify(c: Context, v: Boolean) { sp(c).edit().putBoolean("mail_notify", v).apply() }

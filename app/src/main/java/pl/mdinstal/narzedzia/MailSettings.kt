@@ -162,6 +162,7 @@ fun MailSettingsScreen(onBack: () -> Unit, onOpenAccounts: () -> Unit = {}) {
             }
 
             SectionTitle("Podpis")
+            SubText("Osobny dla każdego konta. Teraz edytujesz: " + Prefs.mailAccount(ctx).ifBlank { "brak konta" })
             SubText("Dodawany na końcu nowych wiadomości i odpowiedzi, przed cytatem. W treści możesz go dowolnie zmienić lub usunąć.")
             OutlinedTextField(
                 value = sig,
