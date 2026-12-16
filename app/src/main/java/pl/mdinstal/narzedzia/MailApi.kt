@@ -50,8 +50,11 @@ object MailApi {
     fun deleteAllTrash(ctx: Context, token: String): Int =
         if (isImap(ctx)) ImapApi.deleteAllTrash(ctx) else GmailApi.deleteAllTrash(token)
 
-    fun send(ctx: Context, token: String, raw: String, threadId: String?) {
-        if (isImap(ctx)) ImapApi.send(ctx, raw) else GmailApi.send(token, raw, threadId)
+    /** Zwraca komunikat do pokazania po udanej wysyłce. */
+    fun send(ctx: Context, token: String, raw: String, threadId: String?): String {
+        if (isImap(ctx)) return ImapApi.send(ctx, raw)
+        GmailApi.send(token, raw, threadId)
+        return "Wysłano ✓"
     }
 
     fun saveDraft(ctx: Context, token: String, raw: String, threadId: String?) {

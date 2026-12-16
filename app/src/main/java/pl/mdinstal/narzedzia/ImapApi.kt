@@ -881,7 +881,7 @@ object ImapApi {
     }
 
     /** Wysyła wiadomość przez SMTP i (jeśli włączono) zapisuje kopię w Wysłanych. [raw] to MIME w base64url z [buildRaw]. */
-    fun send(ctx: Context, raw: String) {
+    fun send(ctx: Context, raw: String): String {
         val msg = rawToMessage(ctx, raw)
         val rcpt = msg.allRecipients
         if (rcpt == null || rcpt.isEmpty()) throw IOException("Brak adresata.")
@@ -894,8 +894,13 @@ object ImapApi {
                 try { tr.close() } catch (e: Exception) { }
             }
         }
-        if (Prefs.mailSaveSent(ctx)) {
-            try { append(ctx, "SENT", msg, Flags.Flag.SEEN) } catch (e: Exception) { }
+        // Od tego miejsca wiadomość jest już wysłana: błąd kopii tylko zgłaszamy, żeby nikt nie wysyłał drugi raz.
+        if (!Prefs.mailSaveSent(ctx)) return "Wysłano. Zapis kopii w Wysłanych jest wyłączony w ustawieniach konta."
+        return try {
+            append(ctx, "SENT", msg, Flags.Flag.SEEN)
+            "Wysłano ✓"
+        } catch (e: Exception) {
+            "Wysłano, ale nie zapisano kopii w Wysłanych: " + (e.message ?: e.javaClass.simpleName)
         }
     }
 

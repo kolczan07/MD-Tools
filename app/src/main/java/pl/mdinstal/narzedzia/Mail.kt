@@ -622,7 +622,8 @@ fun MailScreen(onBack: () -> Unit, onOpenAccounts: () -> Unit = {}) {
             init = comp,
             contacts = contacts,
             onSend = { d ->
-                api { t -> MailApi.send(ctx, t, buildRaw(ctx, d), d.threadId) }
+                val info = api { t -> MailApi.send(ctx, t, buildRaw(ctx, d), d.threadId) }
+                android.widget.Toast.makeText(ctx, info, android.widget.Toast.LENGTH_LONG).show()
                 dropOldDraft(comp)
                 // Adresaci wysłanej wiadomości trafiają od razu do podpowiedzi.
                 val add = (splitAddrs(d.to.replace(";", ",")) + splitAddrs(d.cc.replace(";", ",")))
